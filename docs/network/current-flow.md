@@ -182,20 +182,49 @@ A `.part → .zip` rename on the Non-Production FTP side is useful, but cannot b
 
 Therefore Production must independently verify file stability, expected size and cryptographic hash.
 
-## 7. Open verification items
+## 7. Verified service connectivity from the current Production-zone Linux host
+
+The following TCP probes were run from the currently accessible Production-zone Linux/Beta host. These results verify network reachability from that host only. The future `prod-automation-01` candidate is expected to have similar placement, but per-host ACL/firewall behavior remains `VERIFY` until tested directly.
+
+| Destination / Role | Port | Result | Interpretation |
+|---|---:|---|---|
+| Linux host `10.20.19.81` | 22 | OPEN | SSH is listening on this address. If this is the source host itself, this proves the local SSH service, not cross-host reachability. |
+| Windows/API gateway `10.20.19.49` | 5986 | REFUSED | WinRM over HTTPS is not currently listening/available on this endpoint. This is a service/configuration issue rather than a routing timeout. |
+| Windows/API gateway `10.20.19.49` | 3389 | OPEN | RDP is reachable from the tested Linux host. Human access remains preferred through VDI; RDP is not the target automation interface. |
+| Oracle endpoint `10.18.100.2` | 1525 | OPEN | Oracle listener/network path is reachable on the observed non-default port 1525. |
+| Redis endpoint `10.20.19.72` | 6379 | OPEN | Redis TCP path is reachable. |
+| Redis/Rabbit endpoint `10.20.19.73` | 6379 | OPEN | Redis TCP path is reachable. |
+| RabbitMQ management endpoint `10.20.19.73` | 15672 | OPEN | RabbitMQ management/API path is reachable. |
+| RabbitMQ AMQP endpoint `10.20.19.73` | 5672 | OPEN | AMQP TCP path is reachable. |
+| Elastic endpoint `dbelcfpsbpp0501.fst` → `10.20.39.108` | 9200 | OPEN | Elasticsearch HTTP/API port is reachable. A forward/reverse DNS mismatch warning was observed and should be treated as a DNS hygiene item, not a failed network path. |
+| `titan.fanapsoft.com` → `10.60.162.25` | 21 | OPEN | An FTP endpoint is reachable from the tested Linux host. Whether this is the Production landing endpoint or another FTP role still needs confirmation. |
+| `10.20.17.16` | 21 | REFUSED | Port 21 is not listening there. This address is already known as a DNS resolver, so this result must not be interpreted as a failed Production FTP path unless that address is independently confirmed to be an FTP server. |
+
+### Important consequences
+
+- The future Production Controller has a strong chance of reaching the required operational services if its actual ACLs match the Beta host, but this remains an assumption until tested on that exact VM.
+- WinRM/HTTPS on the Windows gateway is currently not usable because port 5986 is refused. If Windows automation is required later, WinRM must be explicitly enabled/configured and reviewed, or a local Windows executor must be used.
+- Oracle uses port `1525` in the observed environment; do not assume the default `1521` in firewall or implementation requests.
+- Redis, RabbitMQ and Elastic are reachable from the tested Production-zone host. Phase 1 access should remain diagnostics/read-only wherever possible.
+- `titan.fanapsoft.com:21` is reachable, but its exact FTP role must be confirmed before it is used in an architecture diagram as the Production landing endpoint.
+
+## 8. Open verification items
 
 The following details are still unknown and should remain `VERIFY`, not assumptions:
 
 - Transfer job exact schedule/trigger mechanism.
 - FTP Active vs Passive mode.
-- Exact Production FTP landing path.
+- Exact Production FTP landing hostname/path.
+- Whether `titan.fanapsoft.com` is the Non-Production landing, Production landing, or another FTP endpoint.
 - Transfer-job account and service ownership.
 - Whether source rename is mirrored as rename or implemented as a new copy.
 - Exact external reverse-proxy path after CDN.
 - Exact Event Receiver backend/route placement.
 - Authentication design for future Production telemetry events.
+- Exact per-host ACL/firewall reachability from the candidate `prod-automation-01` once access is restored.
+- Whether WinRM/HTTPS will be enabled on the Windows gateway or replaced by a local Windows executor strategy.
 
-## 8. Architecture impact
+## 9. Architecture impact
 
 Current findings support the following Phase 1 design:
 
