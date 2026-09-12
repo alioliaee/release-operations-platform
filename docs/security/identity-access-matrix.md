@@ -8,7 +8,7 @@ This document records identity ownership and access patterns relevant to the Rel
 
 | System / Capability | Current Identity Type | Used By | Current Access / Purpose | Current Storage / Auth Model | Target Direction |
 |---|---|---|---|---|---|
-| Beta Linux / Deployment Agent operations | Dedicated service account | Deployment Agent / service-level versioning and deployment operations | Service execution, versioned deployment actions; exact sudo/command scope `VERIFY` | Linux service account / auth mechanism `VERIFY` | Keep concept; reuse or replace with a narrowly-scoped Production deployment service identity |
+| Beta Linux / Deployment Agent operations | Dedicated Linux service account | Deployment Agent / service-level versioning and deployment operations | Restricted sudo for microservice lifecycle only: `systemctl start`, `stop`, `restart`, `status` and related lifecycle commands for owned services | Linux service account; exact authentication mechanism `VERIFY` | Strong model to preserve. Use the same least-privilege pattern for Production deployment identities; do not widen to unrestricted sudo |
 | General Production administration | Personal user account | Human operator | Most other Production-zone administration scenarios | Personal enterprise/domain/Linux credentials depending target | Keep for human admin only; automation must not depend on this identity |
 | GitLab access from Jenkins | Personal PAT | Jenkins | Repository/API access used by current Jenkins pipeline | Jenkins credential store | Replace with non-personal least-privilege CI identity such as Job Token / Project Access Token / Deploy Token as appropriate |
 | Jira access from Jenkins | Personal credential | Jenkins | Reads Jira context and current pipeline also creates/ensures Jira versions | Jenkins credential store | Replace with dedicated release automation identity; split read and write scopes where practical |
@@ -16,9 +16,9 @@ This document records identity ownership and access patterns relevant to the Rel
 | RabbitMQ | Application-specific user | Application | Runtime messaging access; exact permissions `VERIFY` | RabbitMQ user/permission model | Do not reuse application identity for Controller. Create read-only management/diagnostic identity if needed |
 | Elasticsearch | Application-specific user | Application | Runtime/logging access; exact privileges `VERIFY` | Elastic security realm/configuration | Do not reuse application identity for Controller. Create read-only diagnostics identity if needed |
 | Oracle Database | Application-specific user | Application | Runtime DB access; exact schema grants `VERIFY` | Oracle user/schema | Do not reuse application runtime identity for Controller. Create purpose-specific read/check identity and separate migration execution identity only if required |
-| FTP publish | `VERIFY` | Jenkins / operator | Upload/rename/list observed on Non-Prod side | Current FTP account/storage `VERIFY` | Dedicated release-publisher service identity |
+| FTP publish | Shared account | Jenkins + human operator(s) | Upload/rename/list observed on Non-Prod side; exact full permission set `VERIFY` | Shared FTP credential; exact storage outside Jenkins usage `VERIFY` | Replace automation use with a dedicated release-publisher service identity. Human access should use a separate identity if operationally required |
 | Deploy Agent authentication | Machine secret (TOTP) | Jenkins | Authenticates current synchronous deployment request | Jenkins credential store | Remove from CI deployment path; replace with Controller-side deployment authentication/workflow |
-| Windows Gateway administration | Personal account | Human operator | RDP/admin scenarios; exact privilege `VERIFY` | AD/domain/local auth `VERIFY` | Keep for human admin; use dedicated restricted automation identity only if Windows automation is introduced |
+| Windows Gateway administration | Personal domain account | Human operator | RDP/admin scenarios; exact local/server privilege `VERIFY` | Enterprise/domain authentication | Keep for human admin only; never embed this personal domain identity in automation. Create a dedicated restricted automation identity only if Windows automation is introduced |
 
 ## 2. Key current-state findings
 
@@ -37,15 +37,57 @@ Target rule:
 
 ### Production human and machine identities are already partially separated
 
-A dedicated Linux service account exists for the Deployment Agent and service-level deployment/versioning activities on Beta. This is a good foundation.
+A dedicated Linux service account exists for the Deployment Agent and service-level deployment/versioning activities on Beta.
 
-However, most other Production operations are still performed using the operator's personal account.
+Its sudo access is already constrained to microservice lifecycle operations rather than unrestricted administration. The known allowed class of operations includes:
+
+```text
+systemctl start <owned-service>
+systemctl stop <owned-service>
+systemctl restart <owned-service>
+systemctl status <owned-service>
+```
+
+This is the preferred security pattern for the future Production deployment path.
 
 Target rule:
 
 - Personal accounts remain for interactive/human administration.
-- `prod-automation-01` must use purpose-specific service identities for machine actions.
-- No password/token belonging to a human user should be embedded in the Production Controller.
+- `prod-automation-01` uses purpose-specific service identities for machine actions.
+- Linux deployment identities receive command/service-specific sudo rules rather than broad sudo access.
+- No password/token belonging to a human user is embedded in the Production Controller.
+
+### Shared FTP identity is a transitional risk
+
+The current FTP credential is shared between automation and human use.
+
+Risks:
+
+- weak attribution of who uploaded/renamed a file;
+- human credential rotation can affect CI or release automation;
+- automation credential compromise may also expose interactive access;
+- permissions cannot be cleanly scoped by workload.
+
+Target rule:
+
+- GitLab Release Runner receives a dedicated FTP publisher identity.
+- Human FTP access, if still required, uses a separate human identity.
+- The release-publisher identity is limited to the required landing directory and operations such as upload/list/rename only.
+
+### Windows administration is currently human-only
+
+The Windows Gateway is administered through the operator's personal domain account.
+
+This is acceptable for interactive administration but not for automated deployment.
+
+Current network discovery also shows that WinRM over HTTPS on port 5986 is not currently listening on the gateway, while RDP is reachable.
+
+Target rule:
+
+- Do not automate RDP or store a personal domain account in the Controller.
+- If Windows deployment enters scope, either:
+  1. enable/review a restricted WinRM-over-HTTPS path with a dedicated automation account; or
+  2. deploy a local Windows-side executor with a constrained service identity.
 
 ### Application runtime users must not become automation users
 
@@ -57,9 +99,9 @@ Target pattern:
 
 ```text
 Application runtime identity
-    ≠
+    !=
 Operations diagnostics identity
-    ≠
+    !=
 Deployment/migration identity
 ```
 
@@ -76,7 +118,7 @@ Names are illustrative; final naming should follow organizational conventions.
 | `svc-jira-release-reader` | Control Plane / Agent tools | Read issues/releases only |
 | `svc-jira-release-writer` | Explicit Release Service action | Create/update release version metadata only if required |
 | `svc-prod-controller` | `prod-automation-01` local runtime | Run Controller service locally; no interactive human login required |
-| `svc-prod-linux-deployer` | Production Controller → Linux targets | Deploy only approved service paths; controlled restart/status commands |
+| `svc-prod-linux-deployer` | Production Controller → Linux targets | Deploy only approved service paths; `systemctl` lifecycle commands only for explicitly owned microservices; no unrestricted sudo |
 | `svc-prod-elastic-reader` | Production Controller | Read-only deployment diagnostics/search scope |
 | `svc-prod-rabbit-reader` | Production Controller | Read-only management/health diagnostics |
 | `svc-prod-redis-reader` | Production Controller | Minimal diagnostics/health access if Redis ACL model permits it |
@@ -96,15 +138,18 @@ Names are illustrative; final naming should follow organizational conventions.
 7. Credential values must remain in approved secret stores/credential stores, never this repository.
 8. Rotation/offboarding of a human account must not break the release platform.
 9. Production deployment should remain human-approved even though execution uses service identities.
+10. Linux deployment sudo rules should use explicit command/service allow-lists rather than broad `sudo ALL`.
+11. Shared human/automation credentials are transitional only and should be removed from the target state.
 
 ## 5. Items still to verify
 
-- Exact Linux deployment service-account sudo/command restrictions.
+- Exact authentication method for the existing Beta Linux service account and its complete sudoers rule set.
 - Whether the existing Beta Agent service account can/should be reused for `prod-automation-01` or a new Production-specific identity is required.
-- Exact FTP account ownership, whether it is shared with humans, and current permission set.
+- Exact shared FTP permission set and where the shared credential is stored for human use.
+- Whether separate FTP identities can be provisioned for GitLab release publishing and human operations.
 - Exact GitLab PAT scopes currently granted to Jenkins.
 - Exact Jira personal credential privileges beyond issue reads and release-version creation.
-- Windows account type/privilege currently used for RDP administration.
+- Exact privilege level of the personal domain account on the Windows Gateway.
 - Exact application-user privileges in Redis, RabbitMQ, Elastic and Oracle.
 - Whether dedicated read-only diagnostics identities can be created in each platform.
 - Approved enterprise secret storage mechanism for the new platform.
@@ -116,7 +161,7 @@ The Release & Operations Platform should move away from this pattern:
 ```text
 Jenkins / Operator
    ↓
-personal credentials
+personal or shared credentials
    ↓
 many systems
 ```
@@ -131,4 +176,4 @@ purpose-specific service identities
 minimum required actions
 ```
 
-The existing Beta service account proves that this separation is already operationally feasible for at least part of the deployment path.
+The existing Beta Linux deployment account is an important positive example: automation already works with a dedicated account whose privileged commands are constrained to the lifecycle of owned microservices. The target Production design should extend this pattern instead of replacing it with a more privileged account.
