@@ -1,20 +1,22 @@
 # Security Boundaries
 
-Status: Proposed Phase 1 security model for Architecture Freeze review.
+Status: Accepted as the Phase 1 project security model. Organizational approval is still required for controls owned by Network/Security/Ops.
 
 ## 1. Trust boundaries
 
 ### Boundary A — Engineering / Connected Zone
 
-Contains GitLab, Jira integration, GitLab Runner, Control Plane, Tool Gateway, Event Store and AI Agent Runtime.
+Contains GitLab, Jira integration, GitLab Runner, Control Plane, Event Receiver/Event Store, Tool Gateway and AI Agent Runtime.
 
 This zone may access public/internal engineering services as approved but must not receive general Production administrative access.
 
 ### Boundary B — Production / Isolated Zone
 
-Contains Production Controller, Production FTP landing, target hosts and operational dependencies.
+Contains Production Controller, Production FTP landing, Linux deployment targets and operational dependencies.
 
 Production authorization and deployment execution stay inside this zone in Phase 1.
+
+The Windows Gateway remains a human-admin endpoint and is not a Phase 1 deployment target.
 
 ### Boundary C — Artifact Crossing
 
@@ -28,7 +30,11 @@ Security position:
 
 ### Boundary D — Telemetry Crossing
 
-Production → narrow authenticated HTTPS event route → Control Plane/Event Receiver.
+```text
+Production Controller
+  → api-dev.wepod.ir narrow authenticated HTTPS route
+  → Event Receiver on devops-control-01
+```
 
 Security position:
 
@@ -46,7 +52,7 @@ Required principles:
 
 - Jenkins personal GitLab PAT is transitional and must not become the GitLab CI target credential.
 - Jenkins personal Jira credential is transitional.
-- shared FTP credential should be replaced for automated publishing by a dedicated release-publisher identity when possible.
+- shared FTP credential is transitional and should be replaced for automated publishing by a dedicated release-publisher identity.
 - Windows personal domain account remains human-only.
 - existing narrow Linux Deployment Agent service-account pattern is preferred for Production deployment automation.
 - application runtime users for Oracle/Redis/RabbitMQ/Elastic are not reused automatically by the Production Controller.
@@ -94,7 +100,7 @@ Required controls:
 
 ## 5. Release signing boundary
 
-The release private signing key remains on the Engineering/release-build side in an approved protected location.
+The release private signing key remains on the Engineering/release-build side in a protected location.
 
 Production receives only the public verification key.
 
@@ -105,7 +111,29 @@ Deployment requires both:
 1. successful validation; and
 2. local human approval.
 
-## 6. Telemetry data policy
+## 6. Interim secret-management policy
+
+No enterprise Secret Manager is currently available for the project.
+
+Until one is available, Phase 1 follows an interim containment model.
+
+Engineering-side secrets:
+
+- GitLab protected/masked variables or protected file variables are preferred for CI secrets.
+- Runner-local secrets, when unavoidable, are stored only in OS-protected locations with least-privilege permissions.
+- Personal PATs/credentials must not become target-state automation credentials.
+
+Production-side secrets:
+
+- remain inside Production;
+- use OS-native protected credential mechanisms where available;
+- otherwise use files outside the repository owned by root or the dedicated service identity with restrictive permissions such as `0600`;
+- are never supplied through command-line arguments where process listings could expose them;
+- are never written to logs, Release Bundles, FTP metadata, Git or AI prompts/context.
+
+This is an interim control, not a permanent substitute for enterprise secret management.
+
+## 7. Telemetry data policy
 
 Outbound Production events should contain only what is required for release observability, for example:
 
@@ -128,7 +156,7 @@ Do not emit by default:
 - unrestricted logs;
 - arbitrary SQL/query results.
 
-## 7. Current risks accepted as transitional
+## 8. Current risks accepted as transitional
 
 The following current-state items are known and must be eliminated or contained during implementation:
 
@@ -137,27 +165,26 @@ The following current-state items are known and must be eliminated or contained 
 - shared FTP account;
 - personal Windows domain account used for administration;
 - exact `prod-automation-01` ACLs not yet verified;
-- WinRM over HTTPS not currently available on the Windows gateway;
-- FTP bridge exposes partially copied files.
+- FTP bridge exposes partially copied files;
+- no enterprise Secret Manager is currently available.
 
-These are not all blockers to Architecture v1, but they are not target-state controls.
+WinRM over HTTPS not being available is not a Phase 1 risk because the Windows Gateway is not a Phase 1 deployment target.
 
-## 8. Required security review questions
+## 9. Required organizational review questions
 
-Before G0 approval, reviewers should answer:
+Before organizational G0 approval, reviewers should confirm:
 
-- Is the two-channel artifact/telemetry model acceptable?
-- Is local human-gated Production execution acceptable for Phase 1?
-- Is the proposed event route allowed behind the existing gateway, or must it use a separate backend/DNS path?
-- Is mTLS required, or are signed requests with nonce/timestamp acceptable?
-- Which enterprise secret store is approved?
-- Can dedicated automation/diagnostics accounts be created for required systems?
-- Are narrow sudo rules for Linux deployment acceptable?
-- Is Windows automation required now, and if so is WinRM HTTPS permitted?
+- the two-channel artifact/telemetry model;
+- local human-gated Production execution;
+- the narrow event route through `api-dev.wepod.ir` to the Event Receiver on `devops-control-01`;
+- telemetry authentication choice: mTLS or signed requests with nonce/timestamp;
+- acceptability of the interim secret-storage controls until an enterprise solution exists;
+- creation of dedicated automation/diagnostics accounts where required;
+- narrow sudo rules for Linux deployment.
 
-## 9. Non-negotiable Phase 1 controls
+## 10. Non-negotiable Phase 1 controls
 
-The following should be considered mandatory unless explicitly overridden by an approved ADR/security exception:
+The following are mandatory unless explicitly overridden by an approved security exception:
 
 1. No AI direct Production access.
 2. No arbitrary shell or arbitrary SQL tool exposed to AI.
@@ -167,3 +194,5 @@ The following should be considered mandatory unless explicitly overridden by an 
 6. No private release signing key stored in Production.
 7. No generic remote command endpoint exposed through the telemetry path.
 8. Every Production state-changing action is audited.
+9. Phase 1 deployment automation targets Linux only.
+10. Secrets never enter source control, release bundles, telemetry payloads or AI context.
