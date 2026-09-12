@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — pending organizational review.
+Accepted for Phase 1 project design. Organizational implementation approvals remain required where applicable.
 
 ## Date
 
