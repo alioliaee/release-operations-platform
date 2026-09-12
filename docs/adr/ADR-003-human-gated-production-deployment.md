@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — pending organizational review.
+Accepted for Phase 1 project design. Organizational implementation approvals remain required where applicable.
 
 ## Date
 
@@ -80,6 +80,8 @@ Rejected because it preserves non-repeatable execution and weak release-state vi
 ## Operational Impact
 
 The Controller must support asynchronous jobs, explicit states, progress, timeouts, health checks and rollback so the operator does not need to hold an interactive session open for the deployment duration.
+
+Phase 1 deployment targets are Linux application hosts. The Windows Gateway is not a Phase 1 deployment target and WinRM availability is therefore not a Phase 1 blocker.
 
 ## Validation / Exit Criteria
 
