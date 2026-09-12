@@ -93,6 +93,16 @@ Known management path:
 
 - RDP from the Production/VDI context.
 
+Verified internal service path:
+
+- Internal DNS resolves `api-dev.wepod.ir` to `10.20.19.49`.
+- A Production-zone Linux host at `10.20.19.81` reaches `10.20.19.49` directly on its connected interface.
+- HTTPS on `10.20.19.49:443` is reachable from that Linux host.
+- HTTP response identifies Microsoft IIS 10.0.
+- A request to `/` returns HTTP 404, which confirms connectivity through DNS, routing, TCP, TLS and HTTP to the internal endpoint even though the root route is not defined.
+
+External traffic path and internal traffic path are therefore not identical. The external path may traverse CDN before reaching the gateway, while internal Production-zone traffic uses split/internal DNS and reaches `10.20.19.49` directly.
+
 Target automation consideration:
 
 - Prefer a restricted automation interface such as WinRM/PowerShell Remoting or a local executor over GUI-driven RDP automation.
@@ -115,20 +125,45 @@ Initial automation principle:
 
 ### Engineering → Production
 
-Transport:
+Transport topology is not a single FTP server. The current flow is:
 
-- Existing one-way FTP.
+```text
+Engineering / Non-Production
+        │
+        ▼
+Non-Production FTP landing
+        │
+        │ asynchronous transfer job
+        │ observed delay: at least ~1–2 minutes
+        ▼
+Production FTP landing
+        │
+        ▼
+Production zone
+```
 
-Current capability:
+Verified/observed behavior:
 
-- Files can be sent into Production.
-- Reverse file transfer is not the normal path.
+- The Non-Production and Production FTP endpoints appear similar from the user perspective but are distinct endpoints/servers.
+- Upload happens first to the Non-Production FTP side.
+- A separate transfer job copies files toward the Production FTP side.
+- The transfer is not instantaneous.
+- Any uploaded file type may be propagated by the transfer job.
+- Files can become visible on the Production side before their full size has arrived; observed file size can grow over time until transfer completes.
+- Rename is available on the Non-Production FTP side.
+- Active vs Passive FTP mode is still unknown and is not currently architecture-critical.
+
+Design consequence:
+
+- File existence on the Production landing area MUST NOT be treated as release readiness.
+- The Production Controller must tolerate partially copied files and must validate completion independently before importing a release.
 
 Target design:
 
 - GitLab CI creates a signed Release Bundle.
-- FTP transfers the bundle to a Production landing area.
-- The Production Controller treats the incoming bundle as untrusted until validation succeeds.
+- FTP remains transport only.
+- Production Controller treats all inbound files as untrusted/incomplete until readiness conditions pass.
+- Recommended readiness contract uses a release marker with expected filename, size and SHA-256, plus file-stability checks and cryptographic verification before state becomes `READY`.
 
 Target Release Bundle contents:
 
@@ -143,32 +178,61 @@ release-<id>/
 └── artifacts/
 ```
 
-FTP provides transport, not trust.
+FTP provides transport, not trust and not completion semantics.
 
 ## 4. Cross-Zone Telemetry Boundary
 
-### Production → External Relay
+### Production → Internal Gateway / External Control Plane Path
 
-Known capability:
+Verified internal capability:
 
-- Production has a relay path through the public microservice gateway/domain `api-dev.com`.
+- Production internal DNS resolves `api-dev.wepod.ir` to `10.20.19.49`.
+- Production-zone Linux connectivity to `10.20.19.49:443` is working.
+- HTTPS negotiation succeeds and the endpoint responds through Microsoft IIS 10.0.
+- This confirms a viable Production-side HTTPS path to the internal gateway endpoint.
 
-Target design:
+Known external-facing architecture:
 
-- Production Controller pushes sanitized deployment/release status events outbound through HTTPS.
-- The external Control Plane/Event Receiver consumes those events.
+```text
+External client
+   ↓
+CDN
+   ↓
+api-dev
+   ↓
+Gateway
+   ↓
+Production host/service
+```
+
+Internal Production traffic uses a different path due to split/internal DNS:
+
+```text
+Production host
+   ↓
+Internal DNS
+   ↓
+api-dev.wepod.ir = 10.20.19.49
+   ↓
+IIS / Gateway
+   ↓
+Production service path
+```
+
+Target telemetry design:
+
+- Production Controller pushes sanitized deployment/release status events through a narrowly defined HTTPS route.
 - The channel is telemetry/event oriented, not a general remote-command path into Production.
+- No `/deploy`, `/restart`, `/execute`, arbitrary shell or arbitrary SQL endpoint should be exposed through this path.
 
-Required verification:
+Still to verify before Architecture Freeze:
 
-- DNS resolution from Production.
-- NAT path.
-- Reverse proxy/gateway hops.
-- TLS termination location.
-- Authentication mechanism.
+- Exact external-to-internal reverse-proxy hop sequence after CDN.
+- Whether the future Event Receiver is hosted behind the existing gateway or on a separate backend/route.
+- Authentication mechanism for Production-originated events.
 - Request body limits.
 - Timeout/retry behavior.
-- Final receiver location.
+- Any firewall/ACL changes required for `prod-automation-01`.
 
 ## 5. Target Management Components
 
@@ -200,7 +264,7 @@ Responsibilities:
 - Release notes.
 - Package.
 - Sign.
-- FTP publish.
+- FTP publish to the Non-Production landing endpoint.
 
 Must not:
 
@@ -215,6 +279,7 @@ Zone:
 Responsibilities:
 
 - Release intake and quarantine.
+- Partial-transfer tolerance and readiness validation.
 - Signature/checksum/manifest validation.
 - Local approval.
 - Deployment execution.
