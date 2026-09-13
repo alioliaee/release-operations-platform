@@ -1,6 +1,6 @@
 # Current Network & Transfer Flow
 
-Status: Verified/observed baseline as of 2026-09-12.
+Status: Verified/observed baseline updated on 2026-09-13.
 
 This document records current behavior only. Unknown details remain explicitly marked instead of being inferred.
 
@@ -113,12 +113,22 @@ Non-Production FTP endpoint
           │ observed delay: at least 1–2 minutes
           ▼
 Production FTP endpoint
+  titan.fanapsoft.com
           │
           ▼
-Production landing area
+Production landing directory
+  /FileTransfer/deploy
 ```
 
-Observed behavior:
+Verified Production FTP details:
+
+- Hostname: `titan.fanapsoft.com`
+- Observed address from Production-zone Linux: `10.60.162.25`
+- FTP port: `21`
+- Production landing path for release ZIP files: `/FileTransfer/deploy`
+- Current FTP credential is shared between automation and human operator use; secret values are intentionally not recorded.
+
+Observed transfer behavior:
 
 - Non-Production and Production use distinct FTP endpoints/servers.
 - A background job transfers files from Non-Production to Production.
@@ -197,16 +207,16 @@ The following TCP probes were run from the currently accessible Production-zone 
 | RabbitMQ management endpoint `10.20.19.73` | 15672 | OPEN | RabbitMQ management/API path is reachable. |
 | RabbitMQ AMQP endpoint `10.20.19.73` | 5672 | OPEN | AMQP TCP path is reachable. |
 | Elastic endpoint `dbelcfpsbpp0501.fst` → `10.20.39.108` | 9200 | OPEN | Elasticsearch HTTP/API port is reachable. A forward/reverse DNS mismatch warning was observed and should be treated as a DNS hygiene item, not a failed network path. |
-| `titan.fanapsoft.com` → `10.60.162.25` | 21 | OPEN | An FTP endpoint is reachable from the tested Linux host. Whether this is the Production landing endpoint or another FTP role still needs confirmation. |
-| `10.20.17.16` | 21 | REFUSED | Port 21 is not listening there. This address is already known as a DNS resolver, so this result must not be interpreted as a failed Production FTP path unless that address is independently confirmed to be an FTP server. |
+| Production FTP `titan.fanapsoft.com` → `10.60.162.25` | 21 | OPEN | Confirmed Production FTP host. Release ZIPs land under `/FileTransfer/deploy`. |
+| `10.20.17.16` | 21 | REFUSED | Port 21 is not listening there. This address is already known as a DNS resolver and is not the Production FTP endpoint. |
 
 ### Important consequences
 
 - The future Production Controller has a strong chance of reaching the required operational services if its actual ACLs match the Beta host, but this remains an assumption until tested on that exact VM.
-- WinRM/HTTPS on the Windows gateway is currently not usable because port 5986 is refused. If Windows automation is required later, WinRM must be explicitly enabled/configured and reviewed, or a local Windows executor must be used.
+- WinRM/HTTPS on the Windows gateway is currently not usable because port 5986 is refused. Windows deployment is out of Phase 1 scope, so this is not a Phase 1 blocker.
 - Oracle uses port `1525` in the observed environment; do not assume the default `1521` in firewall or implementation requests.
 - Redis, RabbitMQ and Elastic are reachable from the tested Production-zone host. Phase 1 access should remain diagnostics/read-only wherever possible.
-- `titan.fanapsoft.com:21` is reachable, but its exact FTP role must be confirmed before it is used in an architecture diagram as the Production landing endpoint.
+- The Production Controller artifact intake should target `titan.fanapsoft.com:/FileTransfer/deploy`, subject to its own dedicated read/import identity and final FTP mode details.
 
 ## 8. Open verification items
 
@@ -214,15 +224,12 @@ The following details are still unknown and should remain `VERIFY`, not assumpti
 
 - Transfer job exact schedule/trigger mechanism.
 - FTP Active vs Passive mode.
-- Exact Production FTP landing hostname/path.
-- Whether `titan.fanapsoft.com` is the Non-Production landing, Production landing, or another FTP endpoint.
 - Transfer-job account and service ownership.
 - Whether source rename is mirrored as rename or implemented as a new copy.
 - Exact external reverse-proxy path after CDN.
-- Exact Event Receiver backend/route placement.
+- Network/Security/API Gateway implementation of the selected Event Receiver forwarding route.
 - Authentication design for future Production telemetry events.
 - Exact per-host ACL/firewall reachability from the candidate `prod-automation-01` once access is restored.
-- Whether WinRM/HTTPS will be enabled on the Windows gateway or replaced by a local Windows executor strategy.
 
 ## 9. Architecture impact
 
@@ -233,14 +240,20 @@ Artifact channel:
 GitLab Release Runner
   → Non-Prod FTP
   → asynchronous transfer job
-  → Prod FTP landing
+  → titan.fanapsoft.com:/FileTransfer/deploy
   → Production Controller quarantine/validation
 
 Telemetry channel:
 Production Controller
   → internal api-dev.wepod.ir path
   → narrow authenticated event route
-  → Event Receiver / Control Plane
+  → Event Receiver on devops-control-01
 ```
 
 The artifact and telemetry channels remain logically independent.
+
+## 10. ROP-006 status
+
+`ROP-006 — Document current FTP topology, account scope and directory layout`: **COMPLETE.**
+
+The exact transfer schedule, FTP mode and transfer-job ownership remain implementation verification items; they do not prevent the current-state FTP baseline from being complete.
