@@ -20,7 +20,7 @@ This checklist distinguishes **project architecture decisions already frozen** f
 - [x] Windows Gateway RDP reachable from tested Linux host.
 - [x] Windows Gateway WinRM HTTPS is currently not listening (`5986` refused); not a Phase 1 blocker.
 - [ ] Candidate `prod-automation-01` connectivity tested on the actual VM.
-- [ ] Exact Production FTP landing hostname/path confirmed.
+- [x] Production FTP landing confirmed: `titan.fanapsoft.com:/FileTransfer/deploy`.
 - [ ] FTP active/passive mode documented for implementation/firewall work.
 - [ ] Network/API Gateway approval obtained for the narrow Event Receiver forwarding route.
 
