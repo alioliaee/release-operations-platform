@@ -29,7 +29,7 @@ shell/SQL executor.
 
 ## Current Components
 
-- `apps/operations_portal/` — FastAPI/Jinja operator portal v0 with dashboard UX, Quick/Project configuration comparison, Git-only release intelligence, local operator identity option and SQLite run/evidence history.
+- `apps/operations_portal/` — operator-facing Portal with Git-backed Release Config Review, controlled `xbank.cicd` change proposals/MR creation, release intelligence and operation history.
 - `components/configuration_management/` — UI-independent ServiceStore client, structural JSON diff, Release/Emergency Change correlation, strict Production four-eyes approval, preview/baseline protection, approval binding, durable workflow metadata and append-only audit support.
 - `tools/config-merge/` — active transitional release-time Base/Override merge and SAFE/REVIEW/FATAL quality-gate capability imported from the current Jenkins flow.
 - `tools/release-notes/` — active transitional Git/Jira release-notes generator imported from the current Jenkins flow.
@@ -38,6 +38,7 @@ shell/SQL executor.
 - `docs/architecture/configuration-management-api-v1.md` — framework-neutral ConfigOps HTTP contract.
 - `docs/architecture/operations-capability-map.md` — product capability map and existing-tool disposition.
 - `docs/architecture/operation-domain-model.md` — shared typed operation lifecycle/domain model.
+- `docs/adr/ADR-007-git-backed-configuration-workflow.md` — accepted split between read-only release review and Git-backed configuration change/MR workflow.
 - `docs/research/jira-operation-mining-2025-03-26-to-2026-09-16.md` — aggregate Jira workload evidence for capability prioritization.
 - `docs/planning/operations-capability-backlog.md` — epic/story backlog derived from the operation mining.
 - `docs/adr/ADR-006-typed-operation-control-plane.md` — decision record for the common operation control plane.
@@ -49,7 +50,7 @@ shell/SQL executor.
 - AI has no direct Production route or credentials.
 - Internal Messenger/WSS is read-only in Phase 1; state-changing chat approval requires a separate ADR/security review.
 - No arbitrary shell, PowerShell or SQL execution capability is exposed as an operation.
-- Out-of-release Production configuration changes are allowed only through the explicit Emergency Change path.
+- A merged configuration MR changes Git-backed source of truth; Production apply remains a separate controlled operation.
 
 ## Security
 
