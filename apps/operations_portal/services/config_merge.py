@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -180,6 +181,9 @@ class ConfigMergeService:
             "--report-json",
             str(report_path),
         ]
+        process_env = os.environ.copy()
+        process_env["PYTHONIOENCODING"] = "utf-8"
+        process_env["PYTHONUTF8"] = "1"
         process = subprocess.run(
             command,
             stdout=subprocess.PIPE,
@@ -187,6 +191,7 @@ class ConfigMergeService:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=process_env,
             timeout=45,
             check=False,
         )
