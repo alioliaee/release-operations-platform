@@ -25,17 +25,25 @@ class ConfigurationConflictError(RuntimeError):
     """Raised when the current upstream configuration no longer matches the caller's baseline."""
 
 
+class IdentityKind(StrEnum):
+    HUMAN = "human"
+    SERVICE = "service"
+
+
 @dataclass(frozen=True)
 class ActorIdentity:
     actor_id: str
     display_name: str | None = None
     source: str = "operations-portal"
+    identity_kind: IdentityKind = IdentityKind.HUMAN
 
     def __post_init__(self) -> None:
         if not self.actor_id or not self.actor_id.strip():
             raise ValueError("actor_id must not be empty")
         if not self.source or not self.source.strip():
             raise ValueError("source must not be empty")
+        if not isinstance(self.identity_kind, IdentityKind):
+            object.__setattr__(self, "identity_kind", IdentityKind(self.identity_kind))
 
 
 @dataclass(frozen=True)
@@ -55,12 +63,13 @@ class ApprovalRecord:
 
 @dataclass(frozen=True)
 class ConfigurationChangePolicy:
-    require_release_id: bool = True
+    require_change_reference: bool = True
+    allow_emergency_change_without_release: bool = True
     protected_environments: frozenset[str] = field(
         default_factory=lambda: frozenset({"prod", "production"})
     )
     require_approval_for_protected: bool = True
-    disallow_self_approval_for_protected: bool = True
+    require_distinct_humans_for_protected: bool = True
     require_expected_hash_for_protected: bool = True
     require_approval_hash_for_protected: bool = True
 
@@ -74,10 +83,11 @@ class ConfigurationChangePolicy:
 class ConfigurationChangeRequest:
     platform: str
     environment: str
-    release_id: str
     actor: ActorIdentity
     new_config: Mapping[str, Any]
     reason: str
+    release_id: str | None = None
+    emergency_change_id: str | None = None
     approval: ApprovalRecord | None = None
     expected_current_hash: str | None = None
     correlation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
@@ -107,13 +117,16 @@ class ConfigurationAuditEvent:
     correlation_id: str
     event_type: AuditEventType
     occurred_at: datetime
-    release_id: str
+    release_id: str | None
+    emergency_change_id: str | None
     platform: str
     environment: str
     actor_id: str
     actor_display_name: str | None
     actor_source: str
+    actor_identity_kind: IdentityKind
     approver_id: str | None
+    approver_identity_kind: IdentityKind | None
     approval_method: str | None
     approval_reference: str | None
     approved_at: datetime | None
@@ -161,7 +174,8 @@ class SQLiteAuditSink:
                     correlation_id TEXT NOT NULL,
                     event_type TEXT NOT NULL,
                     occurred_at TEXT NOT NULL,
-                    release_id TEXT NOT NULL,
+                    release_id TEXT,
+                    emergency_change_id TEXT,
                     platform TEXT NOT NULL,
                     environment TEXT NOT NULL,
                     actor_id TEXT NOT NULL,
@@ -169,6 +183,16 @@ class SQLiteAuditSink:
                 )
                 """
             )
+            columns = {
+                row[1]: row for row in conn.execute(
+                    "PRAGMA table_info(configuration_audit_events)"
+                ).fetchall()
+            }
+            if "emergency_change_id" not in columns:
+                conn.execute(
+                    "ALTER TABLE configuration_audit_events "
+                    "ADD COLUMN emergency_change_id TEXT"
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_cfg_audit_change_id "
                 "ON configuration_audit_events(change_id)"
@@ -176,6 +200,10 @@ class SQLiteAuditSink:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_cfg_audit_release_id "
                 "ON configuration_audit_events(release_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cfg_audit_emergency_id "
+                "ON configuration_audit_events(emergency_change_id)"
             )
 
     def append(self, event: ConfigurationAuditEvent) -> None:
@@ -185,8 +213,9 @@ class SQLiteAuditSink:
                 """
                 INSERT INTO configuration_audit_events (
                     event_id, change_id, correlation_id, event_type, occurred_at,
-                    release_id, platform, environment, actor_id, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    release_id, emergency_change_id, platform, environment,
+                    actor_id, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.event_id,
@@ -194,7 +223,8 @@ class SQLiteAuditSink:
                     event.correlation_id,
                     event.event_type.value,
                     event.occurred_at.isoformat(),
-                    event.release_id,
+                    event.release_id or "",
+                    event.emergency_change_id,
                     event.platform,
                     event.environment,
                     event.actor_id,
@@ -250,7 +280,8 @@ class ConfigurationChangePreview:
 class ConfigurationChangeResult:
     change_id: str
     correlation_id: str
-    release_id: str
+    release_id: str | None
+    emergency_change_id: str | None
     applied: bool
     before_hash: str
     after_hash: str
@@ -272,6 +303,10 @@ class ConfigurationChangeService:
         self._policy = policy or ConfigurationChangePolicy()
         self._redactor = redactor or SensitiveValueRedactor()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    @property
+    def policy(self) -> ConfigurationChangePolicy:
+        return self._policy
 
     def preview_change(
         self,
@@ -295,6 +330,70 @@ class ConfigurationChangeService:
             after_hash=canonical_json_hash(new_config),
             changes=build_field_changes(current, new_config, self._redactor),
         )
+
+    def validate_draft(
+        self,
+        *,
+        environment: str,
+        actor: ActorIdentity,
+        reason: str,
+        new_config: Mapping[str, Any],
+        release_id: str | None = None,
+        emergency_change_id: str | None = None,
+    ) -> None:
+        release_id = _clean_optional(release_id)
+        emergency_change_id = _clean_optional(emergency_change_id)
+
+        if self._policy.require_change_reference and not (
+            release_id or emergency_change_id
+        ):
+            raise ChangePolicyError(
+                "configuration changes require a release_id or emergency_change_id"
+            )
+        if (
+            emergency_change_id
+            and not release_id
+            and not self._policy.allow_emergency_change_without_release
+        ):
+            raise ChangePolicyError(
+                "emergency configuration changes without a release are disabled"
+            )
+        if not reason or not reason.strip():
+            raise ChangePolicyError("reason is required for configuration changes")
+        if not isinstance(new_config, Mapping):
+            raise ChangePolicyError("new_config must be a mapping/object")
+        if (
+            self._policy.is_protected(environment)
+            and self._policy.require_distinct_humans_for_protected
+            and actor.identity_kind is not IdentityKind.HUMAN
+        ):
+            raise ChangePolicyError(
+                "protected-environment configuration changes must be requested by a human identity"
+            )
+
+    def validate_approval_actor(
+        self,
+        *,
+        environment: str,
+        requester: ActorIdentity,
+        approver: ActorIdentity,
+    ) -> None:
+        if not self._policy.is_protected(environment):
+            return
+        if not self._policy.require_distinct_humans_for_protected:
+            return
+        if requester.identity_kind is not IdentityKind.HUMAN:
+            raise ChangePolicyError(
+                "protected-environment requester must be a human identity"
+            )
+        if approver.identity_kind is not IdentityKind.HUMAN:
+            raise ChangePolicyError(
+                "protected-environment approver must be a human identity"
+            )
+        if approver.actor_id == requester.actor_id:
+            raise ChangePolicyError(
+                "protected-environment requester and approver must be different humans"
+            )
 
     def apply_change(
         self,
@@ -364,7 +463,8 @@ class ConfigurationChangeService:
             return ConfigurationChangeResult(
                 change_id=request.change_id,
                 correlation_id=request.correlation_id,
-                release_id=request.release_id,
+                release_id=_clean_optional(request.release_id),
+                emergency_change_id=_clean_optional(request.emergency_change_id),
                 applied=False,
                 before_hash=before_hash,
                 after_hash=after_hash,
@@ -407,7 +507,8 @@ class ConfigurationChangeService:
         return ConfigurationChangeResult(
             change_id=request.change_id,
             correlation_id=request.correlation_id,
-            release_id=request.release_id,
+            release_id=_clean_optional(request.release_id),
+            emergency_change_id=_clean_optional(request.emergency_change_id),
             applied=True,
             before_hash=before_hash,
             after_hash=after_hash,
@@ -415,25 +516,25 @@ class ConfigurationChangeService:
         )
 
     def _validate_request(self, request: ConfigurationChangeRequest) -> None:
-        if self._policy.require_release_id and not request.release_id.strip():
-            raise ChangePolicyError("release_id is required for configuration changes")
-        if not request.reason or not request.reason.strip():
-            raise ChangePolicyError("reason is required for configuration changes")
-        if not isinstance(request.new_config, Mapping):
-            raise ChangePolicyError("new_config must be a mapping/object")
+        self.validate_draft(
+            environment=request.environment,
+            actor=request.actor,
+            reason=request.reason,
+            new_config=request.new_config,
+            release_id=request.release_id,
+            emergency_change_id=request.emergency_change_id,
+        )
 
         if self._policy.is_protected(request.environment):
             if self._policy.require_approval_for_protected and request.approval is None:
                 raise ChangePolicyError(
                     f"approval is required for protected environment {request.environment!r}"
                 )
-            if (
-                self._policy.disallow_self_approval_for_protected
-                and request.approval is not None
-                and request.approval.approver.actor_id == request.actor.actor_id
-            ):
-                raise ChangePolicyError(
-                    "requester cannot approve their own protected-environment change"
+            if request.approval is not None:
+                self.validate_approval_actor(
+                    environment=request.environment,
+                    requester=request.actor,
+                    approver=request.approval.approver,
                 )
 
     def _append_event(
@@ -454,13 +555,18 @@ class ConfigurationChangeService:
                 correlation_id=request.correlation_id,
                 event_type=event_type,
                 occurred_at=self._clock(),
-                release_id=request.release_id,
+                release_id=_clean_optional(request.release_id),
+                emergency_change_id=_clean_optional(request.emergency_change_id),
                 platform=request.platform,
                 environment=request.environment,
                 actor_id=request.actor.actor_id,
                 actor_display_name=request.actor.display_name,
                 actor_source=request.actor.source,
+                actor_identity_kind=request.actor.identity_kind,
                 approver_id=approval.approver.actor_id if approval else None,
+                approver_identity_kind=(
+                    approval.approver.identity_kind if approval else None
+                ),
                 approval_method=approval.method if approval else None,
                 approval_reference=approval.reference if approval else None,
                 approved_at=approval.approved_at if approval else None,
@@ -524,9 +630,20 @@ def build_field_changes(
     return tuple(changes)
 
 
+def _clean_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
 def _event_to_json(event: ConfigurationAuditEvent) -> str:
     payload = asdict(event)
     payload["event_type"] = event.event_type.value
+    payload["actor_identity_kind"] = event.actor_identity_kind.value
+    payload["approver_identity_kind"] = (
+        event.approver_identity_kind.value if event.approver_identity_kind else None
+    )
     payload["occurred_at"] = event.occurred_at.isoformat()
     payload["approved_at"] = event.approved_at.isoformat() if event.approved_at else None
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
