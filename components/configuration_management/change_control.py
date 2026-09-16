@@ -44,6 +44,7 @@ class ApprovalRecord:
     approved_at: datetime
     method: str = "manual"
     reference: str | None = None
+    approved_after_hash: str | None = None
 
     def __post_init__(self) -> None:
         if self.approved_at.tzinfo is None or self.approved_at.utcoffset() is None:
@@ -60,6 +61,8 @@ class ConfigurationChangePolicy:
     )
     require_approval_for_protected: bool = True
     disallow_self_approval_for_protected: bool = True
+    require_expected_hash_for_protected: bool = True
+    require_approval_hash_for_protected: bool = True
 
     def is_protected(self, environment: str) -> bool:
         return environment.casefold() in {
@@ -114,6 +117,7 @@ class ConfigurationAuditEvent:
     approval_method: str | None
     approval_reference: str | None
     approved_at: datetime | None
+    approved_after_hash: str | None
     reason: str
     before_hash: str | None
     after_hash: str | None
@@ -134,7 +138,7 @@ class InMemoryAuditSink:
 
 
 class SQLiteAuditSink:
-    """Durable append-only audit adapter for the initial control-plane implementation."""
+    """Small durable append-only audit adapter suitable for the initial control-plane implementation."""
 
     def __init__(self, database_path: str | Path) -> None:
         self._database_path = str(database_path)
@@ -234,6 +238,15 @@ class SensitiveValueRedactor:
 
 
 @dataclass(frozen=True)
+class ConfigurationChangePreview:
+    platform: str
+    environment: str
+    before_hash: str
+    after_hash: str
+    changes: tuple[FieldChange, ...]
+
+
+@dataclass(frozen=True)
 class ConfigurationChangeResult:
     change_id: str
     correlation_id: str
@@ -260,6 +273,29 @@ class ConfigurationChangeService:
         self._redactor = redactor or SensitiveValueRedactor()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
+    def preview_change(
+        self,
+        *,
+        platform: str,
+        environment: str,
+        new_config: Mapping[str, Any],
+        token: str,
+    ) -> ConfigurationChangePreview:
+        if not isinstance(new_config, Mapping):
+            raise ChangePolicyError("new_config must be a mapping/object")
+        current = self._client.fetch_configuration(
+            platform=platform,
+            environment=environment,
+            token=token,
+        )
+        return ConfigurationChangePreview(
+            platform=platform,
+            environment=environment,
+            before_hash=canonical_json_hash(current),
+            after_hash=canonical_json_hash(new_config),
+            changes=build_field_changes(current, new_config, self._redactor),
+        )
+
     def apply_change(
         self,
         request: ConfigurationChangeRequest,
@@ -276,6 +312,31 @@ class ConfigurationChangeService:
         before_hash = canonical_json_hash(current)
         after_hash = canonical_json_hash(request.new_config)
         changes = build_field_changes(current, request.new_config, self._redactor)
+
+        if self._policy.is_protected(request.environment):
+            if (
+                self._policy.require_expected_hash_for_protected
+                and not request.expected_current_hash
+            ):
+                raise ChangePolicyError(
+                    "protected-environment changes require an expected_current_hash from preview"
+                )
+            if (
+                self._policy.require_approval_hash_for_protected
+                and request.approval is not None
+                and not request.approval.approved_after_hash
+            ):
+                raise ChangePolicyError(
+                    "protected-environment approval must be bound to an approved_after_hash"
+                )
+            if (
+                request.approval is not None
+                and request.approval.approved_after_hash
+                and request.approval.approved_after_hash != after_hash
+            ):
+                raise ChangePolicyError(
+                    "approval does not match the desired configuration hash"
+                )
 
         if request.expected_current_hash and request.expected_current_hash != before_hash:
             error = (
@@ -403,6 +464,7 @@ class ConfigurationChangeService:
                 approval_method=approval.method if approval else None,
                 approval_reference=approval.reference if approval else None,
                 approved_at=approval.approved_at if approval else None,
+                approved_after_hash=approval.approved_after_hash if approval else None,
                 reason=request.reason,
                 before_hash=before_hash,
                 after_hash=after_hash,
