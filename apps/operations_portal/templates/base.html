@@ -1,57 +1,66 @@
 <!doctype html>
-<html lang="en">
+<html lang="fa" dir="rtl">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{{ title }} · {{ app_name }}</title>
+  {% set page_titles = {
+    'dashboard':'نمای کلی',
+    'config-review':'بازبینی کانفیگ نسخه',
+    'config-change':'تغییر کانفیگ',
+    'release-notes':'هوشمندی انتشار',
+    'runs':'تاریخچه عملیات',
+    'login':'ورود'
+  } %}
+  <title>{{ page_titles.get(page, 'پرتال عملیات') }} · پرتال انتشار و عملیات ویپاد</title>
   <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
   {% block extra_head %}{% endblock %}
+  <link rel="stylesheet" href="{{ url_for('static', path='/fa-theme.css') }}">
   <script defer src="{{ url_for('static', path='/app.js') }}"></script>
 </head>
 <body class="page-{{ page }}">
   {% if page != 'login' %}
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
-      <a class="brand" href="/" aria-label="Operations Portal home">
+      <a class="brand" href="/" aria-label="خانه پرتال عملیات">
         <span class="brand-mark" aria-hidden="true"><span></span><span></span></span>
-        <span class="brand-copy"><strong>Wepod</strong><small>Release & Operations</small></span>
+        <span class="brand-copy"><strong>Wepod</strong><small>پرتال انتشار و عملیات</small></span>
       </a>
 
-      <nav class="nav" aria-label="Primary navigation">
-        <p class="nav-label">Workspace</p>
-        <a href="/" class="nav-item {% if page == 'dashboard' %}active{% endif %}"><span class="nav-icon">⌂</span><span>Overview</span></a>
+      <nav class="nav" aria-label="منوی اصلی">
+        <p class="nav-label">فضای کاری</p>
+        <a href="/" class="nav-item {% if page == 'dashboard' %}active{% endif %}"><span class="nav-icon">⌂</span><span>نمای کلی</span></a>
 
-        <p class="nav-label nav-spacer">Configuration</p>
-        <a href="/configuration/review" class="nav-item {% if page == 'config-review' %}active{% endif %}"><span class="nav-icon">◫</span><span>Release Review</span></a>
-        <a href="/configuration/change" class="nav-item {% if page == 'config-change' %}active{% endif %}"><span class="nav-icon">✎</span><span>Change Config</span></a>
-        <a href="/runs" class="nav-item {% if page == 'runs' %}active{% endif %}"><span class="nav-icon">↻</span><span>History</span></a>
+        <p class="nav-label nav-spacer">مدیریت کانفیگ</p>
+        <a href="/configuration/review" class="nav-item {% if page == 'config-review' %}active{% endif %}"><span class="nav-icon">◫</span><span>بازبینی کانفیگ نسخه</span></a>
+        <a href="/configuration/change" class="nav-item {% if page == 'config-change' %}active{% endif %}"><span class="nav-icon">✎</span><span>تغییر کانفیگ</span></a>
+        <a href="/runs" class="nav-item {% if page == 'runs' %}active{% endif %}"><span class="nav-icon">↻</span><span>تاریخچه و شواهد</span></a>
 
-        <p class="nav-label nav-spacer">Release</p>
-        <a href="/release-notes" class="nav-item {% if page == 'release-notes' %}active{% endif %}"><span class="nav-icon">◇</span><span>Release Intelligence</span></a>
+        <p class="nav-label nav-spacer">انتشار</p>
+        <a href="/release-notes" class="nav-item {% if page == 'release-notes' %}active{% endif %}"><span class="nav-icon">◇</span><span>هوشمندی انتشار</span></a>
 
-        <p class="nav-label nav-spacer">Coming next</p>
-        <span class="nav-item disabled"><span class="nav-icon">↗</span><span>Deployments</span><span class="soon">Soon</span></span>
-        <span class="nav-item disabled"><span class="nav-icon">✓</span><span>Approvals</span><span class="soon">Soon</span></span>
-        <span class="nav-item disabled"><span class="nav-icon">✦</span><span>AI Operations</span><span class="soon">Soon</span></span>
+        <p class="nav-label nav-spacer">به‌زودی</p>
+        <span class="nav-item disabled"><span class="nav-icon">↗</span><span>استقرارها</span><span class="soon">به‌زودی</span></span>
+        <span class="nav-item disabled"><span class="nav-icon">✓</span><span>تأییدها</span><span class="soon">به‌زودی</span></span>
+        <span class="nav-item disabled"><span class="nav-icon">✦</span><span>عامل هوشمند عملیات</span><span class="soon">به‌زودی</span></span>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="environment-chip"><span class="pulse-dot"></span>{{ portal_environment }}</div>
+        <div class="environment-chip"><span class="pulse-dot"></span><bdi dir="ltr">{{ portal_environment }}</bdi></div>
         <div class="operator-card">
           <span class="avatar">{{ actor[:1]|upper if actor else '?' }}</span>
-          <div><strong>{{ actor or 'Anonymous' }}</strong><small>Operator</small></div>
-          {% if not auth_disabled %}<form method="post" action="/logout"><button class="icon-button" title="Sign out" aria-label="Sign out">↪</button></form>{% endif %}
+          <div><strong><bdi dir="ltr">{{ actor or 'Anonymous' }}</bdi></strong><small>اپراتور</small></div>
+          {% if not auth_disabled %}<form method="post" action="/logout"><button class="icon-button" title="خروج" aria-label="خروج">↪</button></form>{% endif %}
         </div>
       </div>
     </aside>
 
     <section class="content-shell">
       <header class="topbar">
-        <button class="mobile-menu" type="button" data-sidebar-toggle aria-label="Open navigation">☰</button>
-        <div class="crumb"><span>Operations Portal</span><span>/</span><strong>{{ title }}</strong></div>
+        <button class="mobile-menu" type="button" data-sidebar-toggle aria-label="باز کردن منو">☰</button>
+        <div class="crumb"><span>پرتال عملیات</span><span>/</span><strong>{{ page_titles.get(page, title) }}</strong></div>
         <div class="topbar-actions">
-          {% if auth_disabled %}<span class="mode-warning" title="Authentication is disabled">Dev auth</span>{% endif %}
-          <span class="system-state"><span class="state-dot"></span>Control plane online</span>
+          {% if auth_disabled %}<span class="mode-warning" title="احراز هویت غیرفعال است">حالت توسعه</span>{% endif %}
+          <span class="system-state"><span class="state-dot"></span>کنترل‌پلین در دسترس است</span>
         </div>
       </header>
       <main class="main-content">{% block content %}{% endblock %}</main>

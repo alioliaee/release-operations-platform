@@ -2,61 +2,61 @@
 {% block content %}
 <section class="hero-row">
   <div>
-    <p class="eyebrow">Operations control plane</p>
-    <h1>Review releases. Change configuration. Keep the evidence.</h1>
-    <p class="lead">Configuration is Git-backed: release reviews are read-only, config changes become auditable GitLab merge requests, and Production execution stays a separate controlled step.</p>
+    <p class="eyebrow">مرکز کنترل عملیات</p>
+    <h1>نسخه را بازبینی کن، کانفیگ را کنترل‌شده تغییر بده و شواهد را نگه دار.</h1>
+    <p class="lead">کانفیگ بر پایه Git مدیریت می‌شود: بازبینی نسخه فقط خواندنی است، تغییر کانفیگ به Merge Request قابل‌ردیابی تبدیل می‌شود و اعمال روی Production یک مرحله مستقل و کنترل‌شده باقی می‌ماند.</p>
   </div>
   <div class="hero-actions">
-    <a class="button primary" href="/configuration/review">Review release config</a>
-    <a class="button secondary" href="/configuration/change">Change configuration</a>
+    <a class="button primary" href="/configuration/review">بازبینی کانفیگ نسخه</a>
+    <a class="button secondary" href="/configuration/change">تغییر کانفیگ</a>
   </div>
 </section>
 
-<section class="metric-grid" aria-label="Portal metrics">
-  <article class="metric-card accent-blue"><div class="metric-top"><span class="metric-icon">◫</span><span class="trend neutral">Source of truth</span></div><strong>{{ target_count }}</strong><span>Config targets mapped</span></article>
-  <article class="metric-card accent-green"><div class="metric-top"><span class="metric-icon">⌘</span><span class="trend neutral">xbank.cicd</span></div><strong>{{ 'Ready' if config_read_ready else 'Setup' }}</strong><span>Repository read integration</span></article>
-  <article class="metric-card accent-amber"><div class="metric-top"><span class="metric-icon">↗</span><span class="trend neutral">GitLab MR</span></div><strong>{{ 'Ready' if config_write_ready else 'Setup' }}</strong><span>Config change write path</span></article>
-  <article class="metric-card accent-violet"><div class="metric-top"><span class="metric-icon">◇</span><span class="trend neutral">Git source</span></div><strong>{{ repository_count }}</strong><span>Release repositories available</span></article>
+<section class="metric-grid" aria-label="شاخص‌های پرتال">
+  <article class="metric-card accent-blue"><div class="metric-top"><span class="metric-icon">◫</span><span class="trend neutral">نگاشت شده</span></div><strong>{{ target_count }}</strong><span>مقصد کانفیگ</span></article>
+  <article class="metric-card accent-green"><div class="metric-top"><span class="metric-icon">⌘</span><span class="trend neutral"><bdi dir="ltr">xbank.cicd</bdi></span></div><strong>{{ 'آماده' if config_read_ready else 'نیازمند تنظیم' }}</strong><span>اتصال خواندنی مخزن کانفیگ</span></article>
+  <article class="metric-card accent-amber"><div class="metric-top"><span class="metric-icon">↗</span><span class="trend neutral"><bdi dir="ltr">GitLab MR</bdi></span></div><strong>{{ 'آماده' if config_write_ready else 'نیازمند تنظیم' }}</strong><span>مسیر ثبت تغییر کانفیگ</span></article>
+  <article class="metric-card accent-violet"><div class="metric-top"><span class="metric-icon">◇</span><span class="trend neutral">منبع Git</span></div><strong>{{ repository_count }}</strong><span>مخزن نسخه در دسترس</span></article>
 </section>
 
 <section class="dashboard-grid">
   <article class="panel capability-panel">
-    <div class="panel-heading"><div><p class="eyebrow">Configuration workflows</p><h2>Two different jobs, deliberately separated</h2></div><span class="subtle">Git-backed</span></div>
+    <div class="panel-heading"><div><p class="eyebrow">گردش‌کارهای کانفیگ</p><h2>دو سناریوی متفاوت، عمداً از هم جدا</h2></div><span class="subtle">Git-backed</span></div>
     <div class="capability-list">
       <a href="/configuration/review" class="capability-card">
         <span class="capability-icon blue">◫</span>
-        <span class="capability-copy"><strong>Release Config Review</strong><small>Release output ↔ xbank.cicd · read-only · Araxis-style diff</small></span>
-        <span class="capability-meta"><span class="status-pill safe">Read only</span><span class="arrow">→</span></span>
+        <span class="capability-copy"><strong>بازبینی کانفیگ نسخه</strong><small><bdi dir="ltr">Release output ↔ xbank.cicd</bdi> · فقط خواندنی · نمایش اختلاف به سبک Araxis</small></span>
+        <span class="capability-meta"><span class="status-pill safe">فقط خواندنی</span><span class="arrow">→</span></span>
       </a>
       <a href="/configuration/change" class="capability-card">
         <span class="capability-icon violet">✎</span>
-        <span class="capability-copy"><strong>Change Configuration</strong><small>Edit source of truth → preview diff → branch + commit + GitLab MR</small></span>
-        <span class="capability-meta"><span class="status-pill review">Controlled</span><span class="arrow">→</span></span>
+        <span class="capability-copy"><strong>تغییر کانفیگ</strong><small>ویرایش منبع اصلی → بازبینی اختلاف → Branch + Commit + GitLab MR</small></span>
+        <span class="capability-meta"><span class="status-pill review">کنترل‌شده</span><span class="arrow">→</span></span>
       </a>
       <a href="/release-notes" class="capability-card">
         <span class="capability-icon green">◇</span>
-        <span class="capability-copy"><strong>Release Intelligence</strong><small>Git history, refs and ticket-key discovery</small></span>
-        <span class="capability-meta"><span class="status-pill review">Git-only</span><span class="arrow">→</span></span>
+        <span class="capability-copy"><strong>هوشمندی انتشار</strong><small>تاریخچه Git، refها و کشف کلیدهای Jira</small></span>
+        <span class="capability-meta"><span class="status-pill review">فعلاً Git</span><span class="arrow">→</span></span>
       </a>
     </div>
   </article>
 
   <article class="panel activity-panel">
-    <div class="panel-heading"><div><p class="eyebrow">Evidence trail</p><h2>Recent activity</h2></div><a href="/runs" class="text-link">View all</a></div>
+    <div class="panel-heading"><div><p class="eyebrow">ردپای شواهد</p><h2>فعالیت‌های اخیر</h2></div><a href="/runs" class="text-link">مشاهده همه</a></div>
     {% if recent_runs %}
       <div class="activity-list">
         {% for run in recent_runs %}
-        <div class="activity-row"><span class="status-dot {{ run.status|lower }}"></span><div class="activity-copy"><strong>{{ run.capability }}</strong><small>{{ run.actor }} · {{ run.started_at[:16].replace('T',' ') }} UTC</small></div><span class="status-pill {{ run.status|lower }}">{{ run.status }}</span></div>
+        <div class="activity-row"><span class="status-dot {{ run.status|lower }}"></span><div class="activity-copy"><strong>{{ run.capability }}</strong><small><bdi dir="ltr">{{ run.actor }}</bdi> · <bdi dir="ltr">{{ run.started_at[:16].replace('T',' ') }} UTC</bdi></small></div><span class="status-pill {{ run.status|lower }}">{{ run.status }}</span></div>
         {% endfor %}
       </div>
     {% else %}
-      <div class="empty-state compact"><span>◌</span><strong>No operations yet</strong><p>A release review or config change request will appear here.</p></div>
+      <div class="empty-state compact"><span>◌</span><strong>هنوز عملیاتی ثبت نشده</strong><p>اولین بازبینی نسخه یا درخواست تغییر کانفیگ اینجا نمایش داده می‌شود.</p></div>
     {% endif %}
   </article>
 </section>
 
 <section class="panel architecture-strip">
-  <div><p class="eyebrow">Configuration lifecycle</p><h2>Git is the source of truth. The Portal owns workflow and evidence.</h2></div>
-  <div class="architecture-flow" aria-label="Config flow"><span>xbank.cicd</span><b>→</b><span>Review / MR</span><b>→</b><span>Approval</span><b>→</b><span>Controlled apply</span></div>
+  <div><p class="eyebrow">چرخه عمر کانفیگ</p><h2>Git منبع حقیقت است؛ پرتال، گردش‌کار و شواهد را مدیریت می‌کند.</h2></div>
+  <div class="architecture-flow" aria-label="جریان کانفیگ"><span><bdi dir="ltr">xbank.cicd</bdi></span><b>→</b><span>بازبینی / MR</span><b>→</b><span>تأیید</span><b>→</b><span>اعمال کنترل‌شده</span></div>
 </section>
 {% endblock %}

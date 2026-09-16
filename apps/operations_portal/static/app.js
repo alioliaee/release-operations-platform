@@ -5,7 +5,7 @@
   document.querySelectorAll('[data-file-input]').forEach(input => {
     input.addEventListener('change', () => {
       const label = input.closest('.drop-zone')?.querySelector('[data-file-name]');
-      if (label) label.textContent = input.files?.[0]?.name || 'Choose file';
+      if (label) label.textContent = input.files?.[0]?.name || 'انتخاب فایل';
     });
   });
 
@@ -15,7 +15,7 @@
       if (button) {
         button.disabled = true;
         button.dataset.original = button.innerHTML;
-        button.innerHTML = '<span class="spinner"></span><span>Working…</span>';
+        button.innerHTML = '<span class="spinner"></span><span>در حال پردازش…</span>';
       }
     });
   });
@@ -26,7 +26,7 @@
       if (!target) return;
       await navigator.clipboard.writeText(target.textContent || '');
       const original = button.textContent;
-      button.textContent = 'Copied';
+      button.textContent = 'کپی شد';
       setTimeout(() => button.textContent = original, 1200);
     });
   });
@@ -53,7 +53,7 @@
     try { profiles = JSON.parse(profileData.textContent || '{}'); } catch (_) { profiles = {}; }
     const populateEnvironments = () => {
       const selected = environmentSelect.dataset.selected || '';
-      environmentSelect.innerHTML = '<option value="">Select environment</option>';
+      environmentSelect.innerHTML = '<option value="">انتخاب محیط</option>';
       Object.keys(profiles[projectSelect.value] || {}).forEach(name => {
         const option = document.createElement('option');
         option.value = name;

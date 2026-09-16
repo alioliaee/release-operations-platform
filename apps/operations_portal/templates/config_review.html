@@ -3,54 +3,54 @@
 {% block content %}
 <section class="page-heading cfg-page-heading">
   <div>
-    <p class="eyebrow">Configuration / Release Review</p>
-    <h1>See exactly what a release would meet in xbank.cicd.</h1>
-    <p class="lead">Read-only structural comparison. Nothing is merged or overwritten here. Only differences and review findings are shown.</p>
+    <p class="eyebrow">مدیریت کانفیگ / بازبینی نسخه</p>
+    <h1>دقیق ببین نسخه با چه کانفیگی در <bdi dir="ltr">xbank.cicd</bdi> روبه‌رو می‌شود.</h1>
+    <p class="lead">این صفحه فقط اختلاف ساختاری را نشان می‌دهد. هیچ فایلی اینجا Merge یا Overwrite نمی‌شود؛ هدف، بازبینی شفاف و ثبت شواهد است.</p>
   </div>
-  <div class="cfg-source-badge"><span class="state-dot"></span><div><small>Environment source</small><strong>xbank.cicd · {{ cicd_branch }}</strong></div></div>
+  <div class="cfg-source-badge"><span class="state-dot"></span><div><small>منبع کانفیگ محیط</small><strong><bdi dir="ltr">xbank.cicd · {{ cicd_branch }}</bdi></strong></div></div>
 </section>
 
 {% if not config_read_ready %}
-<div class="notice warning"><strong>xbank.cicd is not connected yet.</strong><span>Clone the repository to <code>{{ cicd_repo_path }}</code> or set <code>PORTAL_CICD_REPO_PATH</code>.</span></div>
+<div class="notice warning"><strong>مخزن <bdi dir="ltr">xbank.cicd</bdi> هنوز متصل نیست.</strong><span>مخزن را در <code>{{ cicd_repo_path }}</code> Clone کن یا <code>PORTAL_CICD_REPO_PATH</code> را تنظیم کن.</span></div>
 {% endif %}
-{% if error %}<div class="notice danger"><strong>Review could not complete.</strong><span>{{ error }}</span></div>{% endif %}
+{% if error %}<div class="notice danger"><strong>بازبینی کامل نشد.</strong><span>{{ error }}</span></div>{% endif %}
 
 <article class="panel cfg-control-panel">
-  <div class="panel-heading"><div><p class="eyebrow">Review target</p><h2>Select the release context</h2></div><span class="status-pill safe">Read only</span></div>
+  <div class="panel-heading"><div><p class="eyebrow">محدوده بازبینی</p><h2>نسخه و محیط را انتخاب کن</h2></div><span class="status-pill safe">فقط خواندنی</span></div>
   <form method="post" action="/configuration/review" class="cfg-target-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label><span>Project</span><select name="project" required data-project-select>
-      <option value="">Choose project…</option>
+    <label><span>پروژه</span><select name="project" required data-project-select>
+      <option value="">انتخاب پروژه…</option>
       {% for project in targets %}<option value="{{ project }}" {% if selected_project == project %}selected{% endif %}>{{ project }}</option>{% endfor %}
     </select></label>
-    <label><span>Environment</span><select name="environment" required data-environment-select>
-      <option value="">Choose environment…</option>
+    <label><span>محیط</span><select name="environment" required data-environment-select>
+      <option value="">انتخاب محیط…</option>
       {% for project, environments in targets.items() %}{% for env in environments %}
       <option value="{{ env }}" data-project="{{ project }}" {% if selected_project == project and selected_environment == env %}selected{% endif %}>{{ env }}</option>
       {% endfor %}{% endfor %}
     </select></label>
-    <label><span>Release / Build ID</span><input name="release_id" value="{{ release_id or '' }}" placeholder="e.g. 3.14.0.0 / Jenkins #1821"></label>
-    <button class="button primary" type="submit" {% if not config_read_ready %}disabled{% endif %}>Review differences</button>
+    <label><span>شناسه نسخه / Build</span><input name="release_id" value="{{ release_id or '' }}" placeholder="3.14.0.0 / Jenkins #1821"></label>
+    <button class="button primary" type="submit" {% if not config_read_ready %}disabled{% endif %}>نمایش اختلاف‌ها</button>
   </form>
 </article>
 
 {% if result %}
 <section class="cfg-summary-grid">
-  <article><small>Release</small><strong>{{ result.release_id }}</strong><span>{{ result.project }} · {{ result.environment }}</span></article>
-  <article><small>Changed</small><strong>{{ result.changed }}</strong><span>Same key, different value</span></article>
-  <article><small>Added in CICD</small><strong>{{ result.added }}</strong><span>Environment-only keys</span></article>
-  <article><small>Missing in CICD</small><strong>{{ result.removed }}</strong><span>Release-only keys</span></article>
+  <article><small>نسخه</small><strong><bdi dir="ltr">{{ result.release_id }}</bdi></strong><span><bdi dir="ltr">{{ result.project }} · {{ result.environment }}</bdi></span></article>
+  <article><small>تغییرکرده</small><strong>{{ result.changed }}</strong><span>کلید یکسان، مقدار متفاوت</span></article>
+  <article><small>اضافه در CICD</small><strong>{{ result.added }}</strong><span>کلیدهای مخصوص محیط</span></article>
+  <article><small>نبودن در CICD</small><strong>{{ result.removed }}</strong><span>کلیدهای فقط موجود در نسخه</span></article>
 </section>
 
 <div class="cfg-evidence-bar">
-  <span><b>Status</b> <span class="status-pill {{ result.status|lower }}">{{ result.status }}</span></span>
-  <span><b>CICD commit</b> <code>{{ result.cicd_commit[:12] }}</code></span>
-  <span><b>Review ID</b> <code>{{ run.run_id }}</code></span>
+  <span><b>وضعیت</b> <span class="status-pill {{ result.status|lower }}">{{ result.status }}</span></span>
+  <span><b>Commit مخزن</b> <code>{{ result.cicd_commit[:12] }}</code></span>
+  <span><b>شناسه بازبینی</b> <code>{{ run.run_id }}</code></span>
 </div>
 
 {% if result.findings %}
 <article class="panel cfg-findings">
-  <div class="panel-heading"><div><p class="eyebrow">File-level findings</p><h2>Needs operator attention</h2></div><span class="status-pill review">{{ result.findings|length }} finding(s)</span></div>
+  <div class="panel-heading"><div><p class="eyebrow">یافته‌های سطح فایل</p><h2>موارد نیازمند توجه اپراتور</h2></div><span class="status-pill review">{{ result.findings|length }} مورد</span></div>
   {% for finding in result.findings %}
   <div class="cfg-finding"><span class="status-pill review">{{ finding.code }}</span><code>{{ finding.path }}</code><p>{{ finding.message }}</p></div>
   {% endfor %}
@@ -61,9 +61,9 @@
 <div class="cfg-file-stack">
   {% for file in result.files %}
   <article class="panel cfg-diff-card">
-    <div class="cfg-file-header"><div><small>Release</small><code>{{ file.release_file }}</code></div><span>↔</span><div><small>xbank.cicd</small><code>{{ file.cicd_file }}</code></div><b>{{ file.diffs|length }} diff(s)</b></div>
+    <div class="cfg-file-header"><div><small>خروجی نسخه</small><code>{{ file.release_file }}</code></div><span>↔</span><div><small><bdi dir="ltr">xbank.cicd</bdi></small><code>{{ file.cicd_file }}</code></div><b>{{ file.diffs|length }} اختلاف</b></div>
     <div class="cfg-diff-table">
-      <div class="cfg-diff-head"><span>Path</span><span>Release / generated</span><span>xbank.cicd / environment</span></div>
+      <div class="cfg-diff-head"><span>مسیر کلید</span><span>نسخه / Generated</span><span><bdi dir="ltr">xbank.cicd</bdi> / Environment</span></div>
       {% for diff in file.diffs %}
       <div class="cfg-diff-row type-{{ diff.change_type|lower }}">
         <div class="cfg-path"><span class="cfg-change-type">{{ diff.change_type }}</span><code>{{ diff.path }}</code></div>
@@ -76,7 +76,7 @@
   {% endfor %}
 </div>
 {% elif not result.findings %}
-<div class="empty-state cfg-clean-state"><span>✓</span><strong>No configuration differences</strong><p>The release output and xbank.cicd environment configuration are structurally identical for the matched files.</p></div>
+<div class="empty-state cfg-clean-state"><span>✓</span><strong>هیچ اختلاف کانفیگی پیدا نشد</strong><p>برای فایل‌های تطبیق‌داده‌شده، خروجی نسخه و کانفیگ محیط در <bdi dir="ltr">xbank.cicd</bdi> از نظر ساختاری یکسان هستند.</p></div>
 {% endif %}
 {% endif %}
 

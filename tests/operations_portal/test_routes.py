@@ -30,6 +30,13 @@ class PortalRouteRenderingTests(unittest.TestCase):
                 self.assertEqual(200, response.status_code)
                 self.assertIn("text/html", response.headers.get("content-type", ""))
 
+    def test_persian_rtl_shell_is_rendered(self) -> None:
+        response = self.client.get("/")
+        self.assertIn('lang="fa" dir="rtl"', response.text)
+        self.assertIn("بازبینی کانفیگ نسخه", response.text)
+        self.assertIn("تاریخچه و شواهد", response.text)
+        self.assertIn("fa-theme.css", response.text)
+
     def test_legacy_config_compare_redirects_to_release_review(self) -> None:
         response = self.client.get("/config-compare", follow_redirects=False)
         self.assertEqual(308, response.status_code)
