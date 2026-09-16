@@ -30,6 +30,8 @@ shell/SQL executor.
 ## Current Components
 
 - `components/configuration_management/` — UI-independent ServiceStore client, structural JSON diff, Release/Emergency Change correlation, strict Production four-eyes approval, preview/baseline protection, approval binding, durable workflow metadata and append-only audit support.
+- `tools/config-merge/` — active transitional release-time Base/Override merge and SAFE/REVIEW/FATAL quality-gate capability imported from the current Jenkins flow.
+- `tools/release-notes/` — active transitional Git/Jira release-notes generator imported from the current Jenkins flow.
 - `tools/legacy/servicestore-editor/` — migration notes for the reviewed Tkinter ServiceStore editor.
 - `docs/architecture/configuration-change-control.md` — configuration review/approval/apply integrity and audit contract.
 - `docs/architecture/configuration-management-api-v1.md` — framework-neutral ConfigOps HTTP contract.
