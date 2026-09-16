@@ -17,8 +17,8 @@ A configuration change carries:
 - requesting actor identity and source;
 - reason for the change;
 - desired configuration;
-- optional approval record;
-- optional expected baseline hash.
+- approval metadata where policy requires it;
+- expected current/baseline hash where policy requires it.
 
 The access token used to call the existing ServiceStore API is runtime credential material and is deliberately excluded from the domain model and audit payload.
 
@@ -29,32 +29,47 @@ The initial code policy is intentionally configurable but ships with safe defaul
 - all writes require `release_id`;
 - `prod` and `production` are protected environments;
 - protected-environment writes require approval;
-- requester self-approval is rejected for protected environments.
+- requester self-approval is rejected for protected environments;
+- protected-environment writes require the baseline hash returned by preview;
+- protected-environment approvals must be bound to the exact desired-config `after_hash` returned by preview.
 
 These defaults are implementation safeguards, not a substitute for the organization's final Security/Ops policy. The Portal/API composition root must configure the policy explicitly once that policy is approved.
 
-## Write flow
+## Review and write flow
 
 ```text
 Operator / Release workflow
         |
         v
+Desired configuration
+        |
+        v
+preview_change()
+        |
+        +--> fetch current ServiceStore configuration
+        +--> canonical SHA-256 before_hash
+        +--> canonical SHA-256 after_hash
+        +--> redacted field-level diff
+        |
+        v
+Review / Approval
+        |
+        +--> approval is bound to after_hash
+        |
+        v
 ConfigurationChangeRequest
+        |
+        +--> expected_current_hash = preview.before_hash
+        +--> approval.approved_after_hash = preview.after_hash
         |
         v
 Policy validation
         |
         v
-Fetch current ServiceStore configuration
+Re-fetch current ServiceStore configuration
         |
-        +--> canonical SHA-256 before hash
-        |
-        +--> compare expected baseline hash (when supplied)
-        |
-        v
-Compute field-level diff
-        |
-        +--> redact likely secret values
+        +--> reject if current hash != expected_current_hash
+        +--> reject if desired hash != approved_after_hash
         |
         v
 Append VALIDATED audit event
@@ -68,7 +83,9 @@ Call ServiceStore set endpoint
 Append APPLIED audit event
 ```
 
-If the desired configuration is identical to current state, no upstream write is made and a `NO_CHANGE` event is appended. If an expected baseline hash is supplied and current state has moved, the operation is rejected with a `REJECTED` event so the operator must refresh and review the new diff.
+This creates two independent integrity guards. The baseline hash prevents overwriting a configuration that changed after review, while the approval hash prevents reusing an approval for a different desired payload.
+
+If the desired configuration is identical to current state, no upstream write is made and a `NO_CHANGE` event is appended. If current state has moved since preview, the operation is rejected with a `REJECTED` event so the operator must refresh and review the new diff.
 
 ## Audit contract
 
@@ -80,6 +97,7 @@ Audit events are append-only and include:
 - environment/platform;
 - actor identity/source;
 - approver identity, method, reference and approval timestamp when present;
+- approval-bound desired configuration hash when present;
 - reason;
 - before/after canonical SHA-256 hashes;
 - field-level added/removed/modified paths;
@@ -107,7 +125,7 @@ The accepted target architecture places the shared Event Store on the Control Pl
 
 The current domain model accepts `ActorIdentity` and `ApprovalRecord` from its caller. This does not by itself prove identity or approval authenticity.
 
-The Operations Portal/API must derive actor identity from authenticated session/service identity and approval metadata from the approved workflow (including the internal messenger integration if used). Clients must not be allowed to submit arbitrary actor/approver IDs as trusted facts.
+The Operations Portal/API must derive actor identity from authenticated session/service identity and approval metadata from the approved workflow (including the internal messenger integration if used). Clients must not be allowed to submit arbitrary actor/approver IDs or an arbitrary `approved_after_hash` as trusted facts. The server-side approval workflow must issue that hash from the preview that was actually reviewed.
 
 ## Open organization-policy decisions
 
@@ -116,4 +134,4 @@ Two policy decisions remain external to the code baseline:
 1. Whether Production always requires a distinct second human approver (four-eyes), or whether specific service identities/roles may satisfy approval in defined automation cases.
 2. Whether configuration changes may occur outside a release. If emergency changes are allowed, the required incident/change reference and later release reconciliation process must be defined.
 
-Until those decisions are finalized, the implementation keeps policy configurable and defaults Production to separate requester/approver identities.
+Until those decisions are finalized, the implementation keeps policy configurable and defaults Production to separate requester/approver identities plus preview-bound baseline and approval hashes.
