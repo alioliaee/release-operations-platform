@@ -1,5 +1,24 @@
 # Project Change Log
 
+## 2026-09-16 — Jira Operation Mining & Typed Operations Baseline
+
+### Added
+
+- Added aggregate Jira operation mining for 877 issues covering 2025-03-26 through 2026-09-16; the raw Jira export is intentionally not committed.
+- Added the Operations Capability Map using `Catalog -> Workflow -> Controlled Execution`.
+- Added the shared typed operation domain model: request, immutable plan/hash, approval, provider execution, verification and evidence.
+- Added ADR-006 accepting a typed Operation Control Plane rather than separate tool islands or a generic shell/SQL executor.
+- Added the capability backlog for ReleaseOps, Jira intake, ConfigOps integration, AccessOps, AssetOps, DataOps, IntegrationOps, MessagingOps, ObservabilityOps, JobOps and OAuth/SecretOps.
+- Kept Deployment Agent durable execution as the ReleaseOps provider rather than duplicating deployment logic in the Control Plane.
+- Reused the existing ConfigOps four-eyes / Release-or-Emergency workflow as implemented capability rather than adding duplicate backlog work.
+- Preserved existing Messenger ROP-120..124 work; no duplicate Messenger epic was created.
+
+### Documentation consistency
+
+- Clarified that Internal Messenger/WSS remains read-only in Phase 1 under ADR-005.
+- ConfigOps state-changing approval/apply is exposed through authenticated Control Plane/Portal boundaries in Phase 1.
+- A future state-changing Messenger approval transport still requires the separate ADR/security review already mandated by ADR-005.
+
 ## 2026-09-16 — Configuration Approval Workflow & Policy Finalization
 
 ### Accepted Policy
@@ -18,7 +37,7 @@
 - Added `InMemoryConfigurationChangeStore` and durable `SQLiteConfigurationChangeStore`.
 - Workflow persistence stores only metadata, hashes and redacted diff; raw desired configuration and ServiceStore credentials are not persisted.
 - Apply requires the desired configuration to be resubmitted and verifies it against the reviewed/approved `after_hash`.
-- Added framework-neutral API contract under `docs/architecture/configuration-management-api-v1.md` for Operations Portal and internal-messenger integration.
+- Added framework-neutral API contract under `docs/architecture/configuration-management-api-v1.md`.
 - Expanded local automated coverage to 32 passing configuration-management tests before repository update.
 
 ## 2026-09-16 — Configuration Change Control

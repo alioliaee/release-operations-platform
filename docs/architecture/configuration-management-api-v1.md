@@ -1,14 +1,18 @@
 # Configuration Management API Contract v1
 
-Status: implementation contract for the Operations Portal / internal messenger adapter.
+Status: implementation contract for the authenticated Operations Portal / Control Plane API.
 
 The HTTP framework is intentionally not fixed here. The contract maps directly to `ConfigurationApprovalWorkflow` so FastAPI, .NET, or another Control Plane host can expose the same behavior without changing domain logic.
 
+The Internal Messenger/WSS Phase 1 integration remains read-only under ADR-005. This document does not authorize a state-changing Messenger adapter. Such an adapter requires the separate ADR/security review already defined for Messenger approval.
+
 ## Trust boundary
 
-The API must derive requester/approver identity from the authenticated session or trusted messenger/service integration. Clients must not submit a trusted `actor_id`, `approver_id`, `identity_kind`, `approved_after_hash`, or ServiceStore credential.
+The API must derive requester/approver identity from the authenticated Control Plane session/identity context. Clients must not submit a trusted `actor_id`, `approver_id`, `identity_kind`, `approved_after_hash`, or ServiceStore credential.
 
 The ServiceStore credential is resolved server-side.
+
+A future trusted Messenger approval transport, if separately approved, must terminate into this same server-side trust boundary rather than trusting model-generated/user-supplied identity fields.
 
 ## 1. Preview
 
@@ -78,8 +82,8 @@ Request:
 
 ```json
 {
-  "reference": "WEPOD-MSG-123",
-  "method": "internal-messenger"
+  "reference": "PORTAL-APPROVAL-123",
+  "method": "operations-portal"
 }
 ```
 
@@ -132,3 +136,7 @@ A Production change without a release uses:
 ```
 
 It still follows Preview -> Request -> second-human Approval -> Apply and remains fully auditable.
+
+## Messenger Phase 1 note
+
+Messenger may surface the preview/status/history and deliver notifications through authorized read-only tools. It must not call the Approve or Apply endpoints in Phase 1.

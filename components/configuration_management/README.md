@@ -49,4 +49,6 @@ This avoids turning the workflow database into a second configuration-secret sto
 - `change_control.py` — policy, actor/approval model, hash integrity, redaction and audit.
 - `workflow.py` — durable approval workflow state machine and metadata store.
 
-The legacy desktop application remains a reference for operator UX only. New Portal and internal-messenger integrations should use this component.
+The legacy desktop application remains a reference for operator UX only. The authenticated Operations Portal / Control Plane should use this component for state-changing configuration workflows.
+
+The Internal Messenger/WSS integration is read-only in Phase 1. A future Messenger approval adapter may reuse this component only after the separate ADR/security review required by ADR-005.

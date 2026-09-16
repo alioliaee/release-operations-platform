@@ -128,9 +128,11 @@ Complete configuration snapshots are intentionally not copied into audit records
 
 ## Identity trust boundary
 
-Requester and approver identity must be derived from authenticated Operations Portal sessions or a trusted internal-messenger integration. Clients must not be allowed to claim arbitrary trusted identities or choose `approved_after_hash` themselves.
+Requester and approver identity must be derived from authenticated Control Plane / Operations Portal identity. Clients must not be allowed to claim arbitrary trusted identities or choose `approved_after_hash` themselves.
 
-The internal messenger may transport an approval action, but the Control Plane remains responsible for resolving the authenticated human identity, loading the stored change request, and binding approval to its stored `after_hash`.
+The Internal Messenger/WSS integration remains **read-only in Phase 1** under ADR-005. It may carry notifications and authorized read queries, but it is not currently an approval source and must not trigger Apply.
+
+If state-changing Messenger approval is introduced later, it requires the separate ADR/security review already mandated by ADR-005. Only then may a trusted Messenger adapter transport explicit human approval while the Control Plane remains responsible for identity resolution, authorization, replay protection, loading the stored request, and binding approval to its stored `after_hash`.
 
 ## API boundary
 
@@ -141,4 +143,4 @@ The framework-neutral HTTP contract is documented in `docs/architecture/configur
 3. Approve
 4. Apply
 
-This contract is intended for both Operations Portal UI and internal-messenger bot integrations.
+Phase 1 exposes this state-changing contract through authenticated Control Plane/Operations Portal boundaries. Messenger uses read-only/query/notification tools until a separate state-changing Messenger ADR is accepted.
