@@ -106,6 +106,7 @@ metadata
 Examples:
 
 - `RELEASE`
+- `CONFIG_CHANGE`
 - `EMERGENCY_CHANGE`
 - `JIRA`
 - `INCIDENT`
@@ -114,9 +115,12 @@ Policy decides which reference type is sufficient.
 
 For Production configuration mutation:
 
-- normal path: `RELEASE`;
-- out-of-release path: `EMERGENCY_CHANGE`;
-- a plain Jira issue alone does not bypass that rule.
+- release-correlated path: `RELEASE`;
+- planned out-of-release path: approved `CONFIG_CHANGE`;
+- emergency path: `EMERGENCY_CHANGE`;
+- a plain Jira issue alone does not bypass approval or execution policy.
+
+A configuration Merge Request changes the Git-backed source of truth. It does not by itself prove that the target environment has been updated; apply/verification remains a separate controlled operation.
 
 ### 2.4 `OperationPlan`
 
@@ -161,7 +165,7 @@ requester.kind == human
 approver.kind == human
 ```
 
-A machine/service identity may execute an approved operation but does not satisfy Production four-eyes approval.
+A machine/service identity may execute an approved operation but does not satisfy Production human approver requirements.
 
 ### 2.6 `ExecutionAttempt`
 
@@ -238,7 +242,7 @@ Production state-changing operations still require the human four-eyes invariant
 
 ## 5. Relationship to current ConfigOps implementation
 
-The current configuration component already proves several pieces of this model:
+The current ServiceStore configuration component already proves several pieces of this model:
 
 | Current ConfigOps type | Generic operation model |
 |---|---|
@@ -253,7 +257,7 @@ The current configuration component already proves several pieces of this model:
 
 Do not rewrite ConfigOps merely to match generic names. Introduce an adapter/application layer and migrate only when the generic model provides concrete value.
 
-The current ConfigOps model already supports both `release_id` and `emergency_change_id`, enforces distinct-human Production approval, and has a durable approval workflow. The generic operation model should therefore wrap/adapt these proven semantics rather than recreate them. A shared `ChangeReference` abstraction may later normalize naming across domains without forcing an immediate ConfigOps rewrite.
+The ServiceStore runtime-config implementation currently models release-correlated and emergency changes. The Git-backed `xbank.cicd` workflow adds a separate planned `CONFIG_CHANGE` reference for source-of-truth changes outside an application release. These two configuration domains must share identity, approval and evidence concepts without being collapsed into one storage/execution mechanism.
 
 ## 6. Provider contract
 

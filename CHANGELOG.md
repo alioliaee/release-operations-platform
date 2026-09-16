@@ -1,5 +1,22 @@
 # Project Change Log
 
+## 2026-09-16 — Git-backed Configuration Portal Workflow
+
+### Changed
+
+- Replaced the primary manual upload/merge Config UX with two explicit workflows: read-only Release Config Review and Git-backed Change Configuration.
+- Release Config Review now compares release/build output against `xbank.cicd` environment configuration and renders only structural differences and file-level findings.
+- Change Configuration now reads the current `xbank.cicd` file, previews a structural diff, binds the proposal to the observed branch/file baseline, and can create a GitLab branch + commit + Merge Request.
+- The Portal never auto-merges the MR and does not treat a merged MR as proof that Production was updated.
+- Added CSRF protection to state-changing configuration forms.
+- Added GitLab MR status synchronization into Portal history so merged-by / merged-at evidence can be surfaced when API access is configured.
+- Added `CONFIG_CHANGE` as the planned out-of-release configuration change reference; emergency changes remain a distinct path.
+- Added ADR-007 documenting the Git-backed configuration review/change decision.
+
+### Tests
+
+- Added regression coverage for read-only release review, config change preview, GitLab branch/commit/MR creation, and the new Portal routes.
+
 ## 2026-09-16 — Transitional Release Tool Import
 
 ### Added

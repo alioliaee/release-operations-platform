@@ -1,138 +1,114 @@
-# Operations Portal v0
+# Operations Portal
 
 The Operations Portal is the operator-facing UI for the Release & Operations Platform.
-It starts with two active transitional capabilities and is intended to grow in place as
-ReleaseOps, ConfigOps, approvals, deployments and bounded AI tooling are connected.
 
-## v0 capabilities
+Configuration follows a Git-backed model:
 
-- Dashboard with capability cards, runtime state and recent evidence.
-- **Configuration Intelligence / Quick Compare**: upload Base + Override JSON/JSON5,
-  run the existing `tools/config-merge/merge-json.py` quality gate, inspect
-  SAFE/REVIEW/FATAL findings, preview the merged candidate and download it locally.
-- **Configuration Intelligence / Project Compare**: resolve configured Base and Override
-  directories for a project/environment, reproduce the current case-insensitive filename
-  discovery semantics against temporary copies, and show file-level quality-gate results.
-- **Release Intelligence**: validate a Git ref range, list non-merge commits and discover
-  `WEPOD-*` keys while Jira is unavailable from the Linux Portal host.
-- **Run History**: SQLite-backed metadata/evidence index containing actor, capability,
-  status, timestamps, input fingerprint and non-sensitive summary metadata.
+- **Release Config Review** — compare release/build configuration output with environment configuration from `xbank.cicd`; read-only, difference-focused, Araxis-style.
+- **Change Configuration** — edit the current `xbank.cicd` configuration, preview the exact structural diff, then create a branch + commit + GitLab Merge Request. The Portal does not auto-merge.
+- **History** — records requester, time, target, hashes and GitLab MR references. GitLab remains authoritative for repository history.
+- **Release Intelligence** — Git-only release range analysis while Jira is unavailable from the Portal host.
 
-The Portal does **not** persist uploaded Base/Override payloads. Quick Compare returns the
-merged candidate in the response for immediate operator download; run history stores only
-metadata and hashes.
+The old manual upload/merge screen is no longer the primary operator workflow. `/config-compare` redirects to Release Config Review.
 
-## Linux quick start
+## Windows development quick start
 
-Use Python 3.12+.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 
-export PORTAL_ENVIRONMENT=Development
-export PORTAL_AUTH_MODE=disabled
-export PORTAL_REPOSITORY_ROOT=/srv/release-ops/repos
-export PORTAL_DATA_DIR=/var/lib/release-operations-portal
+$env:PORTAL_ENVIRONMENT = "Development"
+$env:PORTAL_AUTH_MODE = "disabled"
+$env:PORTAL_DATA_DIR = "C:\ReleaseOps\Data"
+$env:PORTAL_REPOSITORY_ROOT = "C:\ReleaseOps\Repos"
+$env:PORTAL_CICD_REPO_PATH = "C:\ReleaseOps\Repos\xbank.cicd"
+$env:PORTAL_CICD_BRANCH = "config-setup"
+$env:PORTAL_CICD_FETCH_ENABLED = "true"
 
-uvicorn apps.operations_portal.main:app --host 0.0.0.0 --port 8080 --workers 1
+python -m uvicorn apps.operations_portal.main:app --host 127.0.0.1 --port 8080 --workers 1
 ```
 
-Open `http://<portal-host>:8080`.
+Clone the CICD repository before opening the Configuration screens:
 
-`PORTAL_AUTH_MODE=disabled` is for development/initial verification only. It identifies
-runs as `dev-operator` and shows a warning badge in the UI.
-
-## Local team authentication
-
-The transition-period local auth mode uses PBKDF2 hashes stored outside the repository.
-Generate a password hash:
-
-```bash
-python -m apps.operations_portal.auth --hash-password 'replace-this-password'
+```powershell
+cd C:\ReleaseOps\Repos
+git clone -b config-setup https://gitlab.dotin.ir/digitalbank/xbank.cicd.git
 ```
 
-Create a users file, for example `/etc/release-operations-portal/users.json`:
+Use the authentication method already approved for your GitLab workstation/server. Do not put GitLab credentials in this repository.
+
+## Configure release review targets
+
+`PORTAL_CONFIG_REVIEW_PROFILES_JSON` maps each project/environment to `release_dir` (or `release_dir_template`) and `cicd_subdir`.
+
+Static release workspace example:
+
+```powershell
+$env:PORTAL_CONFIG_REVIEW_PROFILES_JSON = @'
+{
+  "xbank.coffer": {
+    "Production": {
+      "release_dir": "C:\\ReleaseOps\\Work\\xbank.coffer\\Deployment\\publish",
+      "cicd_subdir": "configs/xbank.coffer/production"
+    }
+  }
+}
+'@
+```
+
+Versioned release directory example:
 
 ```json
 {
-  "users": [
-    {
-      "username": "operator1",
-      "password_hash": "pbkdf2_sha256$..."
+  "xbank.coffer": {
+    "Production": {
+      "release_dir_template": "C:\\ReleaseOps\\Releases\\xbank.coffer\\{release_id}\\publish",
+      "cicd_subdir": "configs/xbank.coffer/production"
     }
-  ]
+  }
 }
 ```
 
-Then configure:
+When `release_dir_template` is used, the operator enters a safe release/build identifier and the Portal resolves the matching release output directory.
 
-```bash
-export PORTAL_AUTH_MODE=local
-export PORTAL_USERS_FILE=/etc/release-operations-portal/users.json
-export PORTAL_SESSION_SECRET='<long-random-secret>'
+The Portal compares matching JSON/JSON5 files by filename, reports ambiguity/missing-file findings and then shows only structural differences. It never mutates the release directory.
+
+## Enable GitLab Merge Request creation
+
+Preview works without write credentials. MR creation requires authenticated Portal identity and a GitLab API token supplied at runtime:
+
+```powershell
+$env:PORTAL_AUTH_MODE = "local"
+$env:PORTAL_GITLAB_BASE_URL = "https://gitlab.dotin.ir"
+$env:PORTAL_GITLAB_PROJECT_ID = "digitalbank/xbank.cicd"
+$env:PORTAL_GITLAB_TOKEN = "<secret-from-approved-secret-mechanism>"
 ```
 
-Keep the users file and session secret outside Git. Local auth is intentionally an adapter;
-the Portal can later sit behind organizational SSO/reverse-proxy authentication without
-moving capability logic into the UI.
+`PORTAL_GITLAB_TOKEN` must not be committed or written to Portal history.
 
-## Repository discovery for Release Intelligence
+The token needs the minimum GitLab permissions required to create a branch from `config-setup`, create a commit updating the reviewed file, and create a Merge Request.
 
-The Portal only accepts repositories under `PORTAL_REPOSITORY_ROOT`; arbitrary filesystem
-paths are rejected. Clone or mirror the repositories that operators should be able to read:
+The Portal uses the GitLab API for writes and the local checkout for reads. MR creation is protected by both the observed local branch baseline and the live GitLab target-branch head; if `xbank.cicd` changes after preview, submit is rejected and the operator must review again.
+
+## Important workflow boundary
 
 ```text
-/srv/release-ops/repos/
-├── xbank/
-├── xbank.coffer/
-└── xbank.oauth/
+Merge Request merged
+      !=
+Production configuration applied
 ```
 
-The Linux v0 intentionally uses **Git-only mode** because this host currently cannot reach
-Jira. The existing legacy-compatible Jira HTML generator remains available under
-`tools/release-notes/` for Jenkins/CLI use. Jira enrichment should be added through the
-narrow Jira Bridge/provider rather than by enabling the current insecure TLS behavior in a
-web-facing process.
+A merged MR changes source of truth. A later controlled ConfigOps provider will apply a selected config revision to the target environment with approval, verification and rollback evidence.
 
-## Project-aware configuration profiles
+This separation allows the platform to track application version and configuration revision independently.
 
-Project Compare is enabled through `PORTAL_CONFIG_PROFILES_JSON`. Each profile defines the
-Base tree and environment Override directory that the Portal may read.
+## Security
 
-Example:
-
-```bash
-export PORTAL_CONFIG_PROFILES_JSON='{
-  "xbank.coffer": {
-    "Production": {
-      "base_dir": "/srv/release-ops/work/xbank.coffer/Deployment/publish",
-      "override_dir": "/srv/release-ops/cicd/configs/xbank.coffer/production"
-    },
-    "Staging": {
-      "base_dir": "/srv/release-ops/work/xbank.coffer/Deployment/publish",
-      "override_dir": "/srv/release-ops/cicd/configs/xbank.coffer/staging"
-    }
-  }
-}'
-```
-
-Project Compare copies the Base directory into temporary storage before applying previews.
-The configured Base tree is never modified by the Portal.
-
-## Data and security boundaries
-
-- No passwords, Jira credentials, raw configuration payloads or generated merged config are
-  written to the SQLite run-history database.
-- The current Portal capabilities are read/preview oriented. Before state-changing ConfigOps,
-  approvals or deployments are exposed here, CSRF protection and the accepted four-eyes
-  policy must be enforced at the Control Plane boundary.
-- The UI never becomes the source of truth for merge policy. It calls the existing merge
-  engine through a backend adapter.
-- No CDN, remote font or public JavaScript dependency is required by the UI.
-
-## Systemd
-
-An example unit is provided at `apps/operations_portal/deploy/operations-portal.service`.
-Use a dedicated service account and an environment file readable only by that account.
+- Portal actor identity comes from the authenticated session, never from a user-editable "requested by" field.
+- State-changing forms use CSRF validation.
+- MR creation is disabled while `PORTAL_AUTH_MODE=disabled`.
+- Raw configuration content is not stored in SQLite history.
+- GitLab token values are never included in operation history or MR descriptions.
+- The Portal does not auto-merge configuration MRs.
+- Production apply remains a separate controlled operation.
