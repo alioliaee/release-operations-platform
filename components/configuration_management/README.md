@@ -1,88 +1,52 @@
 # Configuration Management
 
-This component is the UI-independent migration target for the legacy ServiceStore Tkinter editor and the change-control boundary for release-correlated configuration writes.
+UI-independent configuration-management capability extracted from the legacy ServiceStore Tkinter editor and promoted into the Release & Operations Platform.
 
 ## Scope
 
 - ServiceStore Configuration API client.
-- Explicit platform/environment validation.
-- No persistence of API tokens.
-- JSON flattening and structural diff, including array/list paths.
-- Stable exception types for auth, transport, and protocol failures.
-- Release-correlated configuration change requests.
-- Actor and approval metadata.
-- Protected-environment policy enforcement.
-- Preview-before-apply flow with canonical before/after hashes.
+- Structural JSON diff with array/list support.
+- Preview-before-apply using canonical SHA-256 hashes.
+- Change references using either `release_id` or `emergency_change_id`.
+- Production four-eyes enforcement with two distinct human identities.
 - Approval binding to the exact reviewed desired-config hash.
 - Optimistic baseline checking to reject stale edits.
-- Append-only audit events for validated, applied, failed, rejected and no-op changes.
-- Sensitive-value redaction in audit payloads.
-- Initial durable SQLite audit adapter behind an `AuditSink` abstraction.
+- Append-only audit events with redacted old/new values.
+- Durable SQLite audit and workflow metadata adapters behind abstractions.
+- Stateful `Preview -> Request -> Approve -> Apply` orchestration.
+- No persistence of ServiceStore tokens or raw desired configuration in workflow storage.
 
-The legacy desktop application remains a reference for operator workflow and UI behavior. New platform work should depend on this component (or its future service/API boundary), not on Tkinter.
+## Production policy
 
-## Protected-environment flow
+`prod` and `production` are protected by default.
 
-```text
-Fetch/edit desired config
-        |
-        v
-preview_change()
-        |
-        +--> before_hash  (current upstream baseline)
-        +--> after_hash   (exact desired config)
-        +--> redacted field-level diff
-        |
-        v
-Human/system review
-        |
-        v
-ApprovalRecord.approved_after_hash = preview.after_hash
-        |
-        v
-ConfigurationChangeRequest.expected_current_hash = preview.before_hash
-        |
-        v
-apply_change()
-        |
-        +--> re-fetch current config
-        +--> reject if baseline moved
-        +--> reject if approval hash != desired config hash
-        +--> append VALIDATED
-        +--> call ServiceStore set
-        +--> append APPLIED / FAILED
-```
+A Production change must:
 
-This prevents two common failure modes: overwriting a configuration that changed after the operator reviewed it, and reusing an approval for a different configuration payload.
+1. have a release reference or an emergency-change reference;
+2. be requested by a human identity;
+3. be approved by a second, different human identity;
+4. carry the baseline hash from preview;
+5. carry an approval bound to the exact desired `after_hash`;
+6. still match both hashes when apply executes.
 
-## Write contract
+Service identities cannot replace either human in the Production four-eyes pair.
 
-Every configuration write carries:
+## Non-release changes
 
-- `change_id` and `correlation_id`;
-- `release_id`;
-- platform and environment;
-- requesting actor identity and source;
-- reason;
-- approval metadata when required;
-- expected current/baseline hash for protected environments;
-- approval-bound desired configuration hash for protected environments;
-- redacted field-level old/new values;
-- full before/after SHA-256 hashes.
+Configuration may change without a release when it carries an `emergency_change_id`. The same Production four-eyes, preview-hash and approval-hash rules still apply.
 
-The default policy requires a `release_id` for every write. `prod` and `production` are protected by default: approval is required, requester self-approval is rejected, an expected baseline hash from preview is required, and approval must be bound to the exact `after_hash`. These rules are configurable through `ConfigurationChangePolicy` so organizational Security/Ops policy can replace the defaults without changing orchestration code.
+This means an emergency configuration change is auditable but does not require a fake release to be created.
 
-## Audit behavior
+## Workflow storage
 
-For a real change the service writes a `VALIDATED` event before calling the upstream ServiceStore API and an `APPLIED` event after success. An upstream failure produces `FAILED`. Stale baselines produce `REJECTED`, and identical desired/current configuration produces `NO_CHANGE` without issuing a write.
+The approval workflow deliberately does **not** persist the raw desired config or ServiceStore token. It stores metadata, hashes and the redacted diff only. The desired config must be resubmitted at apply time and its SHA-256 must still match the reviewed/approved hash.
 
-Likely secrets such as passwords, tokens, API keys, client secrets, private keys and connection strings are redacted in field-level audit values. Complete configuration snapshots are not stored in audit records; canonical hashes provide whole-document correlation without copying secrets into the event store.
+This avoids turning the workflow database into a second configuration-secret store.
 
-## Remaining integration work
+## Main modules
 
-1. Expose preview/apply through the Operations Portal/API boundary.
-2. Bind `ActorIdentity` to authenticated portal/messenger identity rather than caller-supplied values.
-3. Bind approval creation to the platform approval workflow/internal messenger so `approved_after_hash` is generated server-side from the reviewed preview.
-4. Replace or wrap `SQLiteAuditSink` with the shared Control Plane Event Store when that persistence technology is finalized.
-5. Decide whether non-release/emergency configuration changes are permitted and how they receive an auditable release/change reference.
-6. Confirm the organizational four-eyes policy for Production and configure `ConfigurationChangePolicy` accordingly.
+- `servicestore.py` — existing ServiceStore API boundary and structural diff helpers.
+- `change_control.py` — policy, actor/approval model, hash integrity, redaction and audit.
+- `workflow.py` — durable approval workflow state machine and metadata store.
+
+The legacy desktop application remains a reference for operator UX only. New Portal and internal-messenger integrations should use this component.
