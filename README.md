@@ -15,8 +15,9 @@ deployment orchestration, production telemetry, and bounded AI-assisted operatio
 
 ## Current Components
 
-- `components/configuration_management/` — UI-independent ServiceStore configuration client and structural JSON diff extracted from the legacy desktop editor.
+- `components/configuration_management/` — UI-independent ServiceStore client, structural JSON diff, release-correlated configuration change control, preview/baseline protection, approval binding and append-only audit support.
 - `tools/legacy/servicestore-editor/` — migration notes for the reviewed Tkinter ServiceStore editor.
+- `docs/architecture/configuration-change-control.md` — configuration review/apply integrity and audit contract.
 - `docs/architecture/` — accepted target architecture and supporting architecture records.
 
 ## Security
