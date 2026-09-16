@@ -5,9 +5,9 @@ Status: Baseline inventory. Items marked `VERIFY` must be confirmed against the 
 | Tool / Capability | Current Purpose | Technology | Input | Output | Current Pain Points | Target Role | Status |
 |---|---|---|---|---|---|---|---|
 | Deployment Agent | Deploy packaged microservices | Python / FastAPI | Release ZIP / deployment request | Deployed version / execution result | Request is effectively single-stage; long uploads/deployments have weak progress and timeout visibility | Production Deployment Executor | Keep + Refactor |
-| Configuration Merge | Merge and validate environment configuration | Python | Base config + override/environment config | Merged config + findings/report | Exists as a separate utility; policy knowledge is embedded in scripts | Configuration Service / CI Quality Gate | Keep + Refactor |
-| Configuration Quality Gate | Detect configuration mismatches and review findings | Python + HTML report | Merge results | Pass/fail + review findings | Needs clear fatal vs review rules and standardized machine-readable output | Release Validation | Keep + Refactor |
-| Release Notes Generator | Produce HTML release notes | Script / HTML | Version, source history and work-item metadata | HTML release notes | Standalone capability; not yet part of a standard release object | Release Intelligence Service | Keep + Integrate |
+| Configuration Merge | Merge and validate environment configuration. Imported baseline now lives at `tools/config-merge/merge-json.py`. | Python | Base config + override/environment config | Merged config + findings/report | Policy knowledge is embedded in the compatibility engine and part of orchestration still lives in Jenkins | Release-time Configuration Validation / CI Quality Gate / Portal capability | Keep + Refactor |
+| Configuration Quality Gate | Detect configuration mismatches and review findings through the imported `tools/config-merge/` compatibility capability | Python + HTML report | Merge results | Pass/fail + review findings | Needs stable policy/version metadata, deterministic path resolution and regression coverage before refactor | Release Validation | Keep + Refactor |
+| Release Notes Generator | Produce Jira-aware HTML release notes. Imported baseline now lives at `tools/release-notes/generate-release-notes.py`. | Python / HTML | Version tags, Git history and Jira metadata | HTML release notes | Standalone compatibility implementation; security/error semantics and machine-readable output need hardening | Release Intelligence / release metadata capability | Keep + Integrate |
 | Jenkins Pipeline | Current build/package/release orchestration | Jenkins / Groovy | Git source + configuration + credentials | Build artifacts, reports, FTP publish, deploy trigger | Pipeline has accumulated multiple responsibilities and is a migration target | Replaced by GitLab CI | Migrate |
 | FTP Transfer | Move release artifacts into isolated Production | FTP | Release package | File in Production landing area | One-way transfer; no trustworthy status return channel by itself | Artifact Channel only | Keep |
 | GitLab | Source control and future CI/CD | GitLab | Source / tags / MRs | Source history, pipeline metadata, artifacts | CI migration not complete | SCM + CI/CD + release metadata | Expand |
@@ -24,6 +24,10 @@ The current configuration tooling contains important policies that must survive 
 - Fatal mismatches must stop a release; review-only findings must remain visible without being silently ignored.
 
 These rules must be covered by regression tests before the Jenkins path is retired.
+
+## Transitional source-of-truth note
+
+The copies under `tools/config-merge/` and `tools/release-notes/` are now the platform repository baseline for future refactor and Portal integration. The current Jenkins job may continue to execute compatibility copies from the existing `xbank.cicd` repository until the CI migration changes its runtime source. During this overlap, behavior changes must be synchronized deliberately and verified by regression tests; the two copies must not drift silently.
 
 ## Inventory questions to complete
 
