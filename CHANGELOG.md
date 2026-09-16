@@ -1,36 +1,40 @@
 # Project Change Log
 
+## 2026-09-16 — Configuration Approval Workflow & Policy Finalization
+
+### Accepted Policy
+
+- Production configuration changes require strict four-eyes approval: requester and approver must be two different human identities.
+- Service identities cannot replace either human in the Production approval pair.
+- Configuration changes may occur without a release when they carry an auditable `emergency_change_id`.
+- Emergency Production changes do not bypass approval, preview, hash-integrity, or audit controls.
+
+### Added
+
+- Added `IdentityKind` to distinguish human and service identities.
+- Replaced release-only correlation with a change-reference model supporting `release_id` and/or `emergency_change_id`.
+- Added `ConfigurationApprovalWorkflow` implementing Preview -> Request -> Approve -> Apply.
+- Added workflow states `READY`, `PENDING_APPROVAL`, `APPROVED`, and `COMPLETED`.
+- Added `InMemoryConfigurationChangeStore` and durable `SQLiteConfigurationChangeStore`.
+- Workflow persistence stores only metadata, hashes and redacted diff; raw desired configuration and ServiceStore credentials are not persisted.
+- Apply requires the desired configuration to be resubmitted and verifies it against the reviewed/approved `after_hash`.
+- Added framework-neutral API contract under `docs/architecture/configuration-management-api-v1.md` for Operations Portal and internal-messenger integration.
+- Expanded local automated coverage to 32 passing configuration-management tests before repository update.
+
 ## 2026-09-16 — Configuration Change Control
 
 ### Added
 
 - Promoted the legacy ServiceStore configuration editor capability into `components/configuration_management/` as a UI-independent platform component.
-- Added release-correlated `ConfigurationChangeRequest` and `ConfigurationChangeService` orchestration.
+- Added `ConfigurationChangeRequest` and `ConfigurationChangeService` orchestration.
 - Added actor identity, approval metadata, change/correlation IDs, reason, environment and platform context.
 - Added `preview_change()` so operators/workflows receive canonical `before_hash`, `after_hash` and redacted field-level diff before applying.
-- Protected-environment writes now require an expected baseline hash from preview and reject stale baselines.
+- Protected-environment writes require an expected baseline hash from preview and reject stale baselines.
 - Protected-environment approvals are bound to the exact reviewed desired-config hash to prevent approval reuse against a different payload.
 - Added append-only audit event types: `VALIDATED`, `APPLIED`, `FAILED`, `REJECTED` and `NO_CHANGE`.
 - Added sensitive-value redaction for common password/token/API-key/connection-string/private-key paths.
 - Added `SQLiteAuditSink` behind the `AuditSink` abstraction as an initial durable adapter.
 - Added architecture documentation under `docs/architecture/configuration-change-control.md`.
-- Expanded automated configuration-management coverage to 18 passing unit tests locally before repository update.
-
-### Default Policy
-
-- All configuration writes require a `release_id`.
-- `prod` and `production` are protected environments by default.
-- Protected environments require approval and reject requester self-approval.
-- Protected environments require a preview baseline hash and an approval-bound desired configuration hash.
-- Policy remains configurable so final Security/Ops rules can be applied without rewriting the domain orchestration.
-
-### Remaining Integration
-
-- Expose preview/apply through the Operations Portal/API.
-- Derive actor identity from authenticated platform identity rather than caller input.
-- Issue approvals server-side from the reviewed preview, including future internal-messenger approval integration.
-- Replace/wrap SQLite with the shared Control Plane Event Store when persistence technology is finalized.
-- Finalize four-eyes and emergency/out-of-release configuration-change policy.
 
 ## 2026-09-12 — Day 1 Baseline
 
