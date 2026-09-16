@@ -59,6 +59,7 @@ class ConfigurationChangeStore(Protocol):
     def create(self, record: ConfigurationChangeRecord) -> None: ...
     def get(self, request_id: str) -> ConfigurationChangeRecord: ...
     def update(self, record: ConfigurationChangeRecord) -> None: ...
+    def recent(self, limit: int = 50) -> list[ConfigurationChangeRecord]: ...
 
 
 class InMemoryConfigurationChangeStore:
@@ -80,6 +81,15 @@ class InMemoryConfigurationChangeStore:
         if record.request_id not in self._records:
             raise KeyError(f"unknown configuration change request: {record.request_id}")
         self._records[record.request_id] = record
+
+    def recent(self, limit: int = 50) -> list[ConfigurationChangeRecord]:
+        if limit <= 0:
+            return []
+        return sorted(
+            self._records.values(),
+            key=lambda item: item.requested_at,
+            reverse=True,
+        )[:limit]
 
 
 class SQLiteConfigurationChangeStore:
@@ -180,6 +190,17 @@ class SQLiteConfigurationChangeStore:
                 raise KeyError(
                     f"unknown configuration change request: {record.request_id}"
                 )
+
+    def recent(self, limit: int = 50) -> list[ConfigurationChangeRecord]:
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM configuration_change_requests "
+                "ORDER BY requested_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [_record_from_json(row[0]) for row in rows]
 
     @staticmethod
     def _row_values(record: ConfigurationChangeRecord) -> tuple[Any, ...]:
@@ -365,6 +386,9 @@ class ConfigurationApprovalWorkflow:
 
     def get(self, request_id: str) -> ConfigurationChangeRecord:
         return self._store.get(request_id)
+
+    def recent(self, limit: int = 50) -> list[ConfigurationChangeRecord]:
+        return self._store.recent(limit)
 
 
 def _clean_optional(value: str | None) -> str | None:

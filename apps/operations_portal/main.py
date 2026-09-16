@@ -13,16 +13,18 @@ from starlette.middleware.sessions import SessionMiddleware
 from .auth import load_users, verify_password
 from .config import PortalSettings
 from .history import RunHistoryStore, utc_now
+from .runtime_routes import build_runtime_configuration_router
 from .services.config_repository import CicdRepositoryProvider, ConfigRepositoryError
 from .services.config_review import ConfigChangeService, ConfigReviewService, display_value
 from .services.release_notes import ReleaseNotesError, ReleaseNotesService
+from .services.runtime_configuration import RuntimeConfigurationPortalService
 
 BASE_DIR = Path(__file__).resolve().parent
 settings = PortalSettings()
 settings.validate()
 settings.data_dir.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title=settings.app_name, version="0.2.0")
+app = FastAPI(title=settings.app_name, version="0.3.0")
 app.add_middleware(
     SessionMiddleware,
     secret_key=settings.session_secret,
@@ -49,6 +51,15 @@ config_repository = CicdRepositoryProvider(
 config_review = ConfigReviewService(config_repository)
 config_change = ConfigChangeService(config_repository)
 release_notes = ReleaseNotesService(settings.repository_root)
+runtime_configuration = RuntimeConfigurationPortalService(
+    base_url=settings.servicestore_base_url,
+    token=settings.servicestore_token,
+    environments=settings.servicestore_environments,
+    platforms=settings.servicestore_platforms,
+    database_path=settings.database_path,
+    auth_enabled=settings.auth_mode != "disabled",
+    timeout_seconds=settings.servicestore_timeout_seconds,
+)
 
 
 def actor_for(request: Request) -> str | None:
@@ -75,7 +86,9 @@ def csrf_token(request: Request) -> str:
 def require_csrf(request: Request, submitted: str) -> None:
     expected = request.session.get("csrf_token")
     if not expected or not secrets.compare_digest(str(expected), submitted):
-        raise ConfigRepositoryError("The form session expired or CSRF validation failed. Reload the page and try again.")
+        raise ConfigRepositoryError(
+            "The form session expired or CSRF validation failed. Reload the page and try again."
+        )
 
 
 def base_context(request: Request, *, page: str, title: str) -> dict[str, Any]:
@@ -89,7 +102,8 @@ def base_context(request: Request, *, page: str, title: str) -> dict[str, Any]:
         "auth_disabled": settings.auth_mode == "disabled",
         "csrf_token": csrf_token(request),
         "config_read_ready": config_repository.read_ready,
-        "config_write_ready": config_repository.write_ready and settings.auth_mode != "disabled",
+        "config_write_ready": config_repository.write_ready
+        and settings.auth_mode != "disabled",
     }
 
 
@@ -103,6 +117,18 @@ def config_context(request: Request, *, page: str, title: str) -> dict[str, Any]
         }
     )
     return context
+
+
+app.include_router(
+    build_runtime_configuration_router(
+        service=runtime_configuration,
+        templates=templates,
+        base_context=base_context,
+        actor_for=actor_for,
+        redirect_if_anonymous=redirect_if_anonymous,
+        require_csrf=require_csrf,
+    )
+)
 
 
 def sync_config_change_history() -> None:
@@ -126,7 +152,8 @@ def sync_config_change_history() -> None:
                     "merged_at": state.merged_at,
                     "merged_by": state.merged_by,
                     "merge_commit_sha": state.merge_commit_sha,
-                    "merge_request_url": state.web_url or run.summary.get("merge_request_url"),
+                    "merge_request_url": state.web_url
+                    or run.summary.get("merge_request_url"),
                 },
             )
         elif state.state == "closed":
@@ -134,7 +161,8 @@ def sync_config_change_history() -> None:
                 run.run_id,
                 status="MR_CLOSED",
                 summary_patch={
-                    "merge_request_url": state.web_url or run.summary.get("merge_request_url"),
+                    "merge_request_url": state.web_url
+                    or run.summary.get("merge_request_url"),
                 },
             )
 
@@ -148,7 +176,9 @@ def healthz() -> dict[str, str]:
 def login_page(request: Request, next: str = "/") -> HTMLResponse:
     context = base_context(request, page="login", title="Sign in")
     context["next"] = next if next.startswith("/") else "/"
-    return templates.TemplateResponse(request=request, name="login.html", context=context)
+    return templates.TemplateResponse(
+        request=request, name="login.html", context=context
+    )
 
 
 @app.post("/login", response_class=HTMLResponse)
@@ -160,17 +190,26 @@ def login_submit(
 ):
     if settings.auth_mode == "disabled":
         request.session["actor"] = "dev-operator"
-        return RedirectResponse(url=next if next.startswith("/") else "/", status_code=303)
+        return RedirectResponse(
+            url=next if next.startswith("/") else "/", status_code=303
+        )
 
     users = load_users(settings.users_file)  # type: ignore[arg-type]
     password_hash = users.get(username.strip())
     if password_hash and verify_password(password, password_hash):
         request.session["actor"] = username.strip()
-        return RedirectResponse(url=next if next.startswith("/") else "/", status_code=303)
+        return RedirectResponse(
+            url=next if next.startswith("/") else "/", status_code=303
+        )
 
     context = base_context(request, page="login", title="Sign in")
     context.update({"next": next, "error": "Username or password is not valid."})
-    return templates.TemplateResponse(request=request, name="login.html", context=context, status_code=401)
+    return templates.TemplateResponse(
+        request=request,
+        name="login.html",
+        context=context,
+        status_code=401,
+    )
 
 
 @app.post("/logout")
@@ -189,10 +228,14 @@ def dashboard(request: Request):
         {
             "recent_runs": recent_runs,
             "repository_count": len(release_notes.list_repositories()),
-            "target_count": sum(len(items) for items in config_repository.targets().values()),
+            "target_count": sum(
+                len(items) for items in config_repository.targets().values()
+            ),
         }
     )
-    return templates.TemplateResponse(request=request, name="dashboard.html", context=context)
+    return templates.TemplateResponse(
+        request=request, name="dashboard.html", context=context
+    )
 
 
 @app.get("/config-compare")
@@ -204,8 +247,12 @@ def legacy_config_compare_redirect() -> RedirectResponse:
 def configuration_review_page(request: Request):
     if redirect := redirect_if_anonymous(request):
         return redirect
-    context = config_context(request, page="config-review", title="Release config review")
-    return templates.TemplateResponse(request=request, name="config_review.html", context=context)
+    context = config_context(
+        request, page="config-review", title="Release config review"
+    )
+    return templates.TemplateResponse(
+        request=request, name="config_review.html", context=context
+    )
 
 
 @app.post("/configuration/review", response_class=HTMLResponse)
@@ -220,8 +267,16 @@ def configuration_review_run(
         return redirect
     actor = actor_for(request) or "unknown"
     started_at = utc_now()
-    context = config_context(request, page="config-review", title="Release config review")
-    context.update({"selected_project": project, "selected_environment": environment, "release_id": release_id})
+    context = config_context(
+        request, page="config-review", title="Release config review"
+    )
+    context.update(
+        {
+            "selected_project": project,
+            "selected_environment": environment,
+            "release_id": release_id,
+        }
+    )
     try:
         require_csrf(request, csrf)
         result = config_review.review_release(
@@ -247,7 +302,9 @@ def configuration_review_run(
             },
         )
         context.update({"result": result, "run": run})
-        return templates.TemplateResponse(request=request, name="config_review.html", context=context)
+        return templates.TemplateResponse(
+            request=request, name="config_review.html", context=context
+        )
     except ConfigRepositoryError as exc:
         history.record(
             capability="configuration.release-review",
@@ -255,11 +312,18 @@ def configuration_review_run(
             status="FAILED",
             started_at=started_at,
             input_hash=None,
-            summary={"project": project, "environment": environment, "error": str(exc)[:500]},
+            summary={
+                "project": project,
+                "environment": environment,
+                "error": str(exc)[:500],
+            },
         )
         context["error"] = str(exc)
         return templates.TemplateResponse(
-            request=request, name="config_review.html", context=context, status_code=400
+            request=request,
+            name="config_review.html",
+            context=context,
+            status_code=400,
         )
 
 
@@ -272,7 +336,9 @@ def configuration_change_page(
 ):
     if redirect := redirect_if_anonymous(request):
         return redirect
-    context = config_context(request, page="config-change", title="Change configuration")
+    context = config_context(
+        request, page="config-change", title="Change configuration"
+    )
     context.update(
         {
             "selected_project": project,
@@ -286,10 +352,14 @@ def configuration_change_page(
             files = config_repository.list_files(project, environment)
             context["files"] = files
             if file:
-                context["snapshot"] = config_repository.read_file(project, environment, file)
+                context["snapshot"] = config_repository.read_file(
+                    project, environment, file
+                )
     except ConfigRepositoryError as exc:
         context["error"] = str(exc)
-    return templates.TemplateResponse(request=request, name="config_change.html", context=context)
+    return templates.TemplateResponse(
+        request=request, name="config_change.html", context=context
+    )
 
 
 @app.post("/configuration/change/preview", response_class=HTMLResponse)
@@ -304,7 +374,9 @@ def configuration_change_preview(
 ):
     if redirect := redirect_if_anonymous(request):
         return redirect
-    context = config_context(request, page="config-change", title="Change configuration")
+    context = config_context(
+        request, page="config-change", title="Change configuration"
+    )
     context.update(
         {
             "selected_project": project,
@@ -329,11 +401,16 @@ def configuration_change_preview(
                 "preview": preview,
             }
         )
-        return templates.TemplateResponse(request=request, name="config_change.html", context=context)
+        return templates.TemplateResponse(
+            request=request, name="config_change.html", context=context
+        )
     except ConfigRepositoryError as exc:
         context["error"] = str(exc)
         return templates.TemplateResponse(
-            request=request, name="config_change.html", context=context, status_code=400
+            request=request,
+            name="config_change.html",
+            context=context,
+            status_code=400,
         )
 
 
@@ -354,7 +431,9 @@ def configuration_change_submit(
         return redirect
     actor = actor_for(request) or "unknown"
     started_at = utc_now()
-    context = config_context(request, page="config-change", title="Change configuration")
+    context = config_context(
+        request, page="config-change", title="Change configuration"
+    )
     context.update(
         {
             "selected_project": project,
@@ -367,7 +446,8 @@ def configuration_change_submit(
         require_csrf(request, csrf)
         if settings.auth_mode == "disabled":
             raise ConfigRepositoryError(
-                "GitLab MR creation is disabled while PORTAL_AUTH_MODE=disabled. Enable authenticated operator identity first."
+                "GitLab MR creation is disabled while PORTAL_AUTH_MODE=disabled. "
+                "Enable authenticated operator identity first."
             )
         preview = config_change.preview(
             project=project,
@@ -382,7 +462,8 @@ def configuration_change_submit(
             or preview.snapshot.file_commit != baseline_file_commit
         ):
             raise ConfigRepositoryError(
-                "xbank.cicd changed after preview. Reload and review the updated diff before creating an MR."
+                "xbank.cicd changed after preview. Reload and review the updated "
+                "diff before creating an MR."
             )
         mr = config_change.create_merge_request(preview=preview, actor=actor)
         run = history.record(
@@ -414,7 +495,9 @@ def configuration_change_submit(
                 "run": run,
             }
         )
-        return templates.TemplateResponse(request=request, name="config_change.html", context=context)
+        return templates.TemplateResponse(
+            request=request, name="config_change.html", context=context
+        )
     except ConfigRepositoryError as exc:
         history.record(
             capability="configuration.change-request",
@@ -432,7 +515,10 @@ def configuration_change_submit(
         )
         context["error"] = str(exc)
         return templates.TemplateResponse(
-            request=request, name="config_change.html", context=context, status_code=400
+            request=request,
+            name="config_change.html",
+            context=context,
+            status_code=400,
         )
 
 
@@ -440,14 +526,18 @@ def configuration_change_submit(
 def release_notes_page(request: Request):
     if redirect := redirect_if_anonymous(request):
         return redirect
-    context = base_context(request, page="release-notes", title="Release intelligence")
+    context = base_context(
+        request, page="release-notes", title="Release intelligence"
+    )
     context.update(
         {
             "repositories": release_notes.list_repositories(),
             "jira_state": "Unavailable from Portal host · Git-only mode",
         }
     )
-    return templates.TemplateResponse(request=request, name="release_notes.html", context=context)
+    return templates.TemplateResponse(
+        request=request, name="release_notes.html", context=context
+    )
 
 
 @app.post("/release-notes", response_class=HTMLResponse)
@@ -461,7 +551,9 @@ def release_notes_generate(
         return redirect
     actor = actor_for(request) or "unknown"
     started_at = utc_now()
-    context = base_context(request, page="release-notes", title="Release intelligence")
+    context = base_context(
+        request, page="release-notes", title="Release intelligence"
+    )
     context.update(
         {
             "repositories": release_notes.list_repositories(),
@@ -490,7 +582,9 @@ def release_notes_generate(
             },
         )
         context.update({"result": result, "run": run})
-        return templates.TemplateResponse(request=request, name="release_notes.html", context=context)
+        return templates.TemplateResponse(
+            request=request, name="release_notes.html", context=context
+        )
     except ReleaseNotesError as exc:
         history.record(
             capability="release-notes.git",
@@ -502,7 +596,10 @@ def release_notes_generate(
         )
         context["error"] = str(exc)
         return templates.TemplateResponse(
-            request=request, name="release_notes.html", context=context, status_code=400
+            request=request,
+            name="release_notes.html",
+            context=context,
+            status_code=400,
         )
 
 
@@ -513,4 +610,6 @@ def runs_page(request: Request):
     sync_config_change_history()
     context = base_context(request, page="runs", title="Operation history")
     context["runs"] = history.recent(100)
-    return templates.TemplateResponse(request=request, name="runs.html", context=context)
+    return templates.TemplateResponse(
+        request=request, name="runs.html", context=context
+    )

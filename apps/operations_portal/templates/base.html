@@ -6,7 +6,8 @@
   {% set page_titles = {
     'dashboard':'نمای کلی',
     'config-review':'بازبینی کانفیگ نسخه',
-    'config-change':'تغییر کانفیگ',
+    'config-change':'تغییر کانفیگ Git',
+    'runtime-config':'کانفیگ Runtime',
     'release-notes':'هوشمندی انتشار',
     'runs':'تاریخچه عملیات',
     'login':'ورود'
@@ -32,7 +33,8 @@
 
         <p class="nav-label nav-spacer">مدیریت کانفیگ</p>
         <a href="/configuration/review" class="nav-item {% if page == 'config-review' %}active{% endif %}"><span class="nav-icon">◫</span><span>بازبینی کانفیگ نسخه</span></a>
-        <a href="/configuration/change" class="nav-item {% if page == 'config-change' %}active{% endif %}"><span class="nav-icon">✎</span><span>تغییر کانفیگ</span></a>
+        <a href="/configuration/change" class="nav-item {% if page == 'config-change' %}active{% endif %}"><span class="nav-icon">✎</span><span>تغییر کانفیگ Git</span></a>
+        <a href="/configuration/runtime" class="nav-item {% if page == 'runtime-config' %}active{% endif %}"><span class="nav-icon">⚡</span><span>کانفیگ Runtime</span></a>
         <a href="/runs" class="nav-item {% if page == 'runs' %}active{% endif %}"><span class="nav-icon">↻</span><span>تاریخچه و شواهد</span></a>
 
         <p class="nav-label nav-spacer">انتشار</p>

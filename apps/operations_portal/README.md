@@ -2,11 +2,12 @@
 
 The Operations Portal is the operator-facing UI for the Release & Operations Platform.
 
-Configuration follows a Git-backed model:
+Configuration now has two deliberately separate paths:
 
 - **Release Config Review** — compare release/build configuration output with environment configuration from `xbank.cicd`; read-only, difference-focused, Araxis-style.
-- **Change Configuration** — edit the current `xbank.cicd` configuration, preview the exact structural diff, then create a branch + commit + GitLab Merge Request. The Portal does not auto-merge.
-- **History** — records requester, time, target, hashes and GitLab MR references. GitLab remains authoritative for repository history.
+- **Change Configuration (Git)** — edit the current `xbank.cicd` configuration, preview the exact structural diff, then create a branch + commit + GitLab Merge Request. The Portal does not auto-merge.
+- **Runtime Configuration** — read the live ServiceStore configuration, preview a runtime diff, create a release-correlated or out-of-release change request, enforce Production four-eyes approval, and apply only the exact reviewed payload.
+- **History** — records requester, time, target, hashes and GitLab MR references. GitLab remains authoritative for repository history; Runtime Configuration also has durable workflow/audit records in the Portal database.
 - **Release Intelligence** — Git-only release range analysis while Jira is unavailable from the Portal host.
 
 The old manual upload/merge screen is no longer the primary operator workflow. `/config-compare` redirects to Release Config Review.
@@ -29,7 +30,7 @@ $env:PORTAL_CICD_FETCH_ENABLED = "true"
 python -m uvicorn apps.operations_portal.main:app --host 127.0.0.1 --port 8080 --workers 1
 ```
 
-Clone the CICD repository before opening the Configuration screens:
+Clone the CICD repository before opening the Git-backed Configuration screens:
 
 ```powershell
 cd C:\ReleaseOps\Repos
@@ -91,6 +92,49 @@ The token needs the minimum GitLab permissions required to create a branch from 
 
 The Portal uses the GitLab API for writes and the local checkout for reads. MR creation is protected by both the observed local branch baseline and the live GitLab target-branch head; if `xbank.cicd` changes after preview, submit is rejected and the operator must review again.
 
+## Enable Runtime Configuration / ServiceStore
+
+Runtime Configuration is intentionally separate from Git-backed configuration editing. It talks to the existing ServiceStore Configuration API through the `components/configuration_management` domain.
+
+Configure it only on the Portal host and keep the credential outside the repository:
+
+```powershell
+$env:PORTAL_SERVICESTORE_BASE_URL = "https://<servicestore-host>/<base-path>"
+$env:PORTAL_SERVICESTORE_TOKEN = "<authorization-value-from-approved-secret-mechanism>"
+$env:PORTAL_SERVICESTORE_ENVIRONMENTS_JSON = '{"staging":1,"prod":2}'
+$env:PORTAL_SERVICESTORE_PLATFORMS_JSON = '["ios","android"]'
+$env:PORTAL_SERVICESTORE_TIMEOUT_SECONDS = "30"
+```
+
+With ServiceStore configured and `PORTAL_AUTH_MODE=disabled`, the Portal permits live read/Preview for development but disables Create / Approve / Apply. State-changing Runtime operations require authenticated human identity (`PORTAL_AUTH_MODE=local`).
+
+The Production workflow is:
+
+```text
+Read current config
+      -> Preview
+      -> Create request
+      -> PENDING_APPROVAL
+      -> second authenticated human approves
+      -> APPROVED
+      -> original requester resubmits the exact reviewed JSON
+      -> hash + baseline revalidation
+      -> Apply to ServiceStore
+      -> COMPLETED
+```
+
+A change can be associated with a normal `release_id`, or can happen outside a release using `emergency_change_id` / Change/Incident reference. Out-of-release Production changes do not bypass approval or hash checks.
+
+Important Runtime security properties:
+
+- ServiceStore credentials are resolved server-side; the browser never supplies or stores them.
+- Raw desired configuration is not stored in the workflow database.
+- Workflow persistence contains hashes, metadata, redacted diff and approval evidence.
+- Production requester and approver must be two different authenticated human identities.
+- The approval is bound to the exact reviewed `after_hash`.
+- The current upstream baseline is re-read before Apply to prevent stale overwrite.
+- In the current Portal baseline, the original requester performs Apply after second-human approval so execution identity remains unambiguous in the existing audit model.
+
 ## Important workflow boundary
 
 ```text
@@ -99,16 +143,15 @@ Merge Request merged
 Production configuration applied
 ```
 
-A merged MR changes source of truth. A later controlled ConfigOps provider will apply a selected config revision to the target environment with approval, verification and rollback evidence.
-
-This separation allows the platform to track application version and configuration revision independently.
+A merged MR changes source of truth. Runtime Configuration is the controlled path for applying a reviewed runtime payload to ServiceStore. Application version and configuration revision remain independently traceable.
 
 ## Security
 
 - Portal actor identity comes from the authenticated session, never from a user-editable "requested by" field.
 - State-changing forms use CSRF validation.
 - MR creation is disabled while `PORTAL_AUTH_MODE=disabled`.
-- Raw configuration content is not stored in SQLite history.
-- GitLab token values are never included in operation history or MR descriptions.
+- Runtime Create / Approve / Apply are disabled while `PORTAL_AUTH_MODE=disabled`.
+- Raw runtime configuration content is not stored in SQLite workflow history.
+- GitLab and ServiceStore token values are never included in operation history, workflow records, or rendered forms.
 - The Portal does not auto-merge configuration MRs.
-- Production apply remains a separate controlled operation.
+- Production Runtime apply remains four-eyes controlled.

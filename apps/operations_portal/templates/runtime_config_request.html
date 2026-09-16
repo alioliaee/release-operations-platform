@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', path='/configuration.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', path='/runtime-configuration.css') }}">
+{% endblock %}
+{% block content %}
+<section class="page-heading cfg-page-heading">
+  <div><p class="eyebrow">Runtime Configuration / Request</p><h1>درخواست تغییر کانفیگ Runtime</h1><p class="lead">هش‌ها و Diff ثبت‌شده‌اند؛ raw config در Workflow DB نگهداری نمی‌شود.</p></div>
+  <a class="button secondary" href="/configuration/runtime">← بازگشت به Runtime Config</a>
+</section>
+
+{% if error %}<div class="notice danger"><strong>عملیات انجام نشد.</strong><span>{{ error }}</span></div>{% endif %}
+{% if event == 'created' %}<div class="notice success"><strong>درخواست ثبت شد.</strong><span>وضعیت فعلی را پایین می‌بینی.</span></div>{% endif %}
+{% if event == 'approved' %}<div class="notice success"><strong>درخواست تأیید شد.</strong><span>هش کانفیگ تأییدشده به Approval متصل شد.</span></div>{% endif %}
+{% if event == 'applied' %}<div class="notice success"><strong>کانفیگ Runtime اعمال شد.</strong><span>Workflow با موفقیت به COMPLETED رسید.</span></div>{% endif %}
+
+{% if runtime_record %}
+<article class="panel runtime-request-detail">
+  <div class="panel-heading"><div><p class="eyebrow">{{ runtime_record.request_id }}</p><h2><bdi dir="ltr">{{ runtime_record.platform }} / {{ runtime_record.environment }}</bdi></h2></div><span class="status-pill runtime-{{ runtime_record.status.value|lower }}">{{ runtime_record.status.value }}</span></div>
+  <div class="runtime-facts">
+    <div><small>Requester</small><strong><bdi dir="ltr">{{ runtime_record.requester.actor_id }}</bdi></strong></div>
+    <div><small>Reference</small><strong><bdi dir="ltr">{{ runtime_record.release_id or runtime_record.emergency_change_id }}</bdi></strong></div>
+    <div><small>Before Hash</small><code>{{ runtime_record.before_hash[:16] }}…</code></div>
+    <div><small>Approved Payload</small><code>{{ runtime_record.after_hash[:16] }}…</code></div>
+  </div>
+  <div class="runtime-reason"><small>دلیل تغییر</small><p>{{ runtime_record.reason }}</p></div>
+
+  <div class="cfg-diff-table">
+    <div class="cfg-diff-head"><span>مسیر کلید</span><span>مقدار قبلی</span><span>مقدار جدید</span></div>
+    {% for diff in runtime_record.changes %}
+    <div class="cfg-diff-row runtime-type-{{ diff.operation }}">
+      <div class="cfg-path"><span class="cfg-change-type">{{ diff.operation|upper }}</span><code>{{ diff.path }}</code></div>
+      <pre>{{ diff.old_value|display_value }}</pre><pre>{{ diff.new_value|display_value }}</pre>
+    </div>
+    {% endfor %}
+  </div>
+</article>
+
+{% if runtime_record.approval %}
+<article class="panel runtime-approval-evidence">
+  <div class="panel-heading"><div><p class="eyebrow">Four-Eyes Evidence</p><h2>تأیید ثبت‌شده</h2></div></div>
+  <div class="runtime-facts">
+    <div><small>Approver</small><strong><bdi dir="ltr">{{ runtime_record.approval.approver.actor_id }}</bdi></strong></div>
+    <div><small>Method</small><strong>{{ runtime_record.approval.method }}</strong></div>
+    <div><small>Reference</small><strong>{{ runtime_record.approval.reference or '—' }}</strong></div>
+    <div><small>Approved Hash</small><code>{{ runtime_record.approval.approved_after_hash[:16] }}…</code></div>
+  </div>
+</article>
+{% endif %}
+
+{% if runtime_record.status.value == 'PENDING_APPROVAL' %}
+<article class="panel runtime-action-panel">
+  <div><p class="eyebrow">مرحله تأیید</p><h2>تأیید نفر دوم</h2><p>در Production درخواست‌کننده نمی‌تواند درخواست خودش را تأیید کند. Approver از Session احراز هویت‌شده Portal گرفته می‌شود.</p></div>
+  {% if actor == runtime_record.requester.actor_id %}
+    <div class="notice warning"><strong>منتظر نفر دوم هستی.</strong><span>با یک حساب انسانی دیگر وارد Portal شوید و همین Request را باز کنید.</span></div>
+  {% elif runtime_write_ready %}
+  <form method="post" action="/configuration/runtime/requests/{{ runtime_record.request_id }}/approve" class="runtime-action-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label class="cfg-reason"><span>Approval Reference (اختیاری)</span><input name="reference" placeholder="OPS-APPROVAL-123"></label>
+    <button class="button primary" type="submit">تأیید به‌عنوان نفر دوم</button>
+  </form>
+  {% endif %}
+</article>
+{% endif %}
+
+{% if runtime_record.status.value in ['READY', 'APPROVED'] %}
+<article class="panel runtime-action-panel">
+  <div><p class="eyebrow">مرحله Apply</p><h2>اعمال Payload تأییدشده</h2><p>برای جلوگیری از نگهداری Secret، raw config در Workflow DB ذخیره نشده است. همان JSON بررسی‌شده را دوباره وارد کن؛ Portal hash آن را با <code>{{ runtime_record.after_hash[:12] }}</code> تطبیق می‌دهد.</p></div>
+  {% if actor != runtime_record.requester.actor_id %}
+    <div class="notice warning"><strong>Apply فقط توسط Requester انجام می‌شود.</strong><span>این محدودیت باعث می‌شود Actor ثبت‌شده در Audit با اجراکننده واقعی یکسان باشد.</span></div>
+  {% elif runtime_write_ready %}
+  <form method="post" action="/configuration/runtime/requests/{{ runtime_record.request_id }}/apply" class="runtime-apply-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <textarea name="proposed_content" class="cfg-code-editor runtime-editor" dir="ltr" spellcheck="false" required>{{ apply_content or '' }}</textarea>
+    <div class="cfg-form-actions"><button class="button primary" type="submit">Apply به ServiceStore</button><span>قبل از write، Baseline و Approved Hash دوباره بررسی می‌شوند.</span></div>
+  </form>
+  {% endif %}
+</article>
+{% endif %}
+
+{% if runtime_record.status.value == 'COMPLETED' %}
+<div class="notice success"><strong>این Request تکمیل شده است.</strong><span>Apply مجدد از همین Request مجاز نیست.</span></div>
+{% endif %}
+{% endif %}
+{% endblock %}

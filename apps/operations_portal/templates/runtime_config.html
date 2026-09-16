@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', path='/configuration.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', path='/runtime-configuration.css') }}">
+{% endblock %}
+{% block content %}
+<section class="page-heading cfg-page-heading">
+  <div>
+    <p class="eyebrow">مدیریت کانفیگ / Runtime</p>
+    <h1>کانفیگ زنده ServiceStore را کنترل‌شده تغییر بده.</h1>
+    <p class="lead">مقدار فعلی را از ServiceStore بخوان، اختلاف را Preview کن و برای Production یک درخواست Four-Eyes بساز. تغییر خارج از نسخه هم با Change/Incident ID مجاز است و همان کنترل‌های Production را دارد.</p>
+  </div>
+  <div class="cfg-source-badge">
+    <span class="state-dot {% if runtime_read_ready %}clean{% endif %}"></span>
+    <div><small>Runtime Provider</small><strong><bdi dir="ltr">ServiceStore</bdi></strong></div>
+  </div>
+</section>
+
+{% if not runtime_read_ready %}
+<div class="notice warning"><strong>ServiceStore هنوز به Portal متصل نیست.</strong><span>متغیرهای <code>PORTAL_SERVICESTORE_*</code> را روی سرور Portal تنظیم کن. تا آن زمان این صفحه هیچ writeای انجام نمی‌دهد.</span></div>
+{% elif not runtime_write_ready %}
+<div class="notice warning"><strong>خواندن و Preview فعال است؛ Write غیرفعال است.</strong><span>برای Create / Approve / Apply باید <code>PORTAL_AUTH_MODE=local</code> باشد تا هویت انسانی واقعی ثبت شود.</span></div>
+{% endif %}
+{% if error %}<div class="notice danger"><strong>عملیات Runtime Config انجام نشد.</strong><span>{{ error }}</span></div>{% endif %}
+
+<div class="runtime-grid">
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">مرحله ۱ · مقصد Runtime</p><h2>ServiceStore Target</h2></div></div>
+    <form method="get" action="/configuration/runtime" class="cfg-target-form compact">
+      <label><span>Platform</span><select name="platform" required>
+        <option value="">انتخاب Platform…</option>
+        {% for item in runtime_platforms %}<option value="{{ item }}" {% if selected_platform == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
+      </select></label>
+      <label><span>Environment</span><select name="environment" required>
+        <option value="">انتخاب محیط…</option>
+        {% for item in runtime_environments %}<option value="{{ item }}" {% if selected_environment == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
+      </select></label>
+      <button class="button secondary" type="submit" {% if not runtime_read_ready %}disabled{% endif %}>خواندن کانفیگ زنده</button>
+    </form>
+  </article>
+
+  <article class="panel runtime-queue-panel">
+    <div class="panel-heading"><div><p class="eyebrow">Workflow</p><h2>درخواست‌های اخیر</h2></div><span class="subtle">{{ runtime_requests|length }} مورد</span></div>
+    {% if runtime_requests %}
+      <div class="runtime-request-list">
+        {% for item in runtime_requests %}
+        <a href="/configuration/runtime/requests/{{ item.request_id }}" class="runtime-request-row">
+          <span class="status-pill runtime-{{ item.status.value|lower }}">{{ item.status.value }}</span>
+          <span><strong><bdi dir="ltr">{{ item.platform }}</bdi> / <bdi dir="ltr">{{ item.environment }}</bdi></strong><small>{{ item.release_id or item.emergency_change_id or 'بدون مرجع' }}</small></span>
+          <code>{{ item.request_id[:18] }}…</code>
+        </a>
+        {% endfor %}
+      </div>
+    {% else %}<p class="runtime-empty">هنوز Runtime Config Request ثبت نشده است.</p>{% endif %}
+  </article>
+</div>
+
+{% if current_json or proposed_content %}
+<article class="panel runtime-editor-panel">
+  <div class="panel-heading"><div><p class="eyebrow">مرحله ۲ · ویرایش و Preview</p><h2><bdi dir="ltr">{{ selected_platform }} / {{ selected_environment }}</bdi></h2></div><span class="subtle">Source: ServiceStore</span></div>
+  <form method="post" action="/configuration/runtime/preview">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="platform" value="{{ selected_platform }}">
+    <input type="hidden" name="environment" value="{{ selected_environment }}">
+
+    <div class="runtime-reference-grid">
+      <label class="cfg-reason"><span>دلیل تغییر</span><input name="reason" value="{{ reason or '' }}" placeholder="چرا این تغییر لازم است؟"></label>
+      <label class="cfg-reason"><span>Release ID (اختیاری)</span><input name="release_id" value="{{ release_id or '' }}" placeholder="REL-3.14.0"></label>
+      <label class="cfg-reason"><span>Change / Incident ID (برای تغییر خارج نسخه)</span><input name="emergency_change_id" value="{{ emergency_change_id or '' }}" placeholder="INC-2026-00123"></label>
+    </div>
+    <div class="runtime-hint">برای ساخت درخواست باید حداقل یکی از Release ID یا Change/Incident ID مقدار داشته باشد. Preview بدون مرجع هم قابل مشاهده است.</div>
+    <textarea name="proposed_content" class="cfg-code-editor runtime-editor" dir="ltr" spellcheck="false" required>{{ proposed_content if proposed_content is defined and proposed_content else current_json }}</textarea>
+    <div class="cfg-form-actions"><button class="button primary" type="submit">Preview اختلاف Runtime</button><span>Preview فقط GET از ServiceStore انجام می‌دهد و هیچ مقداری را تغییر نمی‌دهد.</span></div>
+  </form>
+</article>
+{% endif %}
+
+{% if preview %}
+<article class="panel cfg-preview-panel">
+  <div class="panel-heading"><div><p class="eyebrow">مرحله ۳ · بازبینی</p><h2>تغییر پیشنهادی Runtime</h2></div><span class="status-pill review">{{ preview.changes|length }} تغییر</span></div>
+  <div class="cfg-evidence-bar">
+    <span><b>Before</b> <code>{{ preview.before_hash[:12] }}</code></span>
+    <span><b>After</b> <code>{{ preview.after_hash[:12] }}</code></span>
+    <span><b>Environment</b> <code>{{ preview.environment }}</code></span>
+  </div>
+  {% if preview.changes %}
+  <div class="cfg-diff-table">
+    <div class="cfg-diff-head"><span>مسیر کلید</span><span>مقدار فعلی Runtime</span><span>مقدار پیشنهادی</span></div>
+    {% for diff in preview.changes %}
+    <div class="cfg-diff-row runtime-type-{{ diff.operation }}">
+      <div class="cfg-path"><span class="cfg-change-type">{{ diff.operation|upper }}</span><code>{{ diff.path }}</code></div>
+      <pre>{{ diff.old_value|display_value }}</pre>
+      <pre>{{ diff.new_value|display_value }}</pre>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}<div class="runtime-empty">کانفیگ پیشنهادی با Runtime فعلی یکسان است.</div>{% endif %}
+
+  <form method="post" action="/configuration/runtime/request" class="cfg-submit-box">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="platform" value="{{ selected_platform }}">
+    <input type="hidden" name="environment" value="{{ selected_environment }}">
+    <textarea name="proposed_content" hidden>{{ proposed_content }}</textarea>
+    <input type="hidden" name="reason" value="{{ reason|e }}">
+    <input type="hidden" name="release_id" value="{{ release_id|e }}">
+    <input type="hidden" name="emergency_change_id" value="{{ emergency_change_id|e }}">
+    <input type="hidden" name="preview_before_hash" value="{{ preview.before_hash }}">
+    <input type="hidden" name="preview_after_hash" value="{{ preview.after_hash }}">
+    <div><strong>ثبت درخواست تغییر Runtime</strong><p>Portal دوباره Baseline را از ServiceStore می‌خواند. اگر از زمان Preview تغییری رخ داده باشد درخواست ساخته نمی‌شود. Production وارد وضعیت <code>PENDING_APPROVAL</code> می‌شود.</p></div>
+    <button class="button primary" type="submit" {% if not runtime_write_ready or not preview.changes %}disabled{% endif %}>ثبت درخواست تغییر</button>
+  </form>
+</article>
+{% endif %}
+{% endblock %}

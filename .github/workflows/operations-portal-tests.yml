@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "apps/operations_portal/**"
+      - "components/configuration_management/**"
       - "tools/config-merge/**"
       - "tests/operations_portal/**"
       - "requirements.txt"
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - "apps/operations_portal/**"
+      - "components/configuration_management/**"
       - "tools/config-merge/**"
       - "tests/operations_portal/**"
       - "requirements.txt"
