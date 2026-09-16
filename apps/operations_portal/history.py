@@ -96,6 +96,51 @@ class RunHistoryStore:
             )
         return record
 
+    def update_status(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        summary_patch: dict[str, Any] | None = None,
+    ) -> RunRecord | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT run_id, capability, actor, status, started_at, completed_at, input_hash, summary_json
+                FROM portal_runs WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            summary = json.loads(row["summary_json"])
+            if summary_patch:
+                summary.update(summary_patch)
+            completed_at = utc_now()
+            connection.execute(
+                """
+                UPDATE portal_runs
+                SET status = ?, completed_at = ?, summary_json = ?
+                WHERE run_id = ?
+                """,
+                (
+                    status,
+                    completed_at,
+                    json.dumps(summary, ensure_ascii=False, separators=(",", ":")),
+                    run_id,
+                ),
+            )
+        return RunRecord(
+            run_id=row["run_id"],
+            capability=row["capability"],
+            actor=row["actor"],
+            status=status,
+            started_at=row["started_at"],
+            completed_at=completed_at,
+            input_hash=row["input_hash"],
+            summary=summary,
+        )
+
     def recent(self, limit: int = 12) -> list[RunRecord]:
         with self._connect() as connection:
             rows = connection.execute(
@@ -114,10 +159,7 @@ class RunHistoryStore:
             rows = connection.execute(
                 "SELECT status, COUNT(*) AS total FROM portal_runs GROUP BY status"
             ).fetchall()
-        counts = {"SAFE": 0, "REVIEW": 0, "FATAL": 0, "SUCCESS": 0, "FAILED": 0}
-        for row in rows:
-            counts[row["status"]] = row["total"]
-        return counts
+        return {str(row["status"]): int(row["total"]) for row in rows}
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> RunRecord:

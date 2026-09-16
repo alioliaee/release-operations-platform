@@ -1,22 +1,62 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="hero-row">
-  <div><p class="eyebrow">Command center</p><h1>Release operations, without the tool hopping.</h1><p class="lead">One place to validate configuration, understand releases, and keep operational evidence visible.</p></div>
-  <div class="hero-actions"><a class="button primary" href="/config-compare">Compare configuration</a><a class="button secondary" href="/release-notes">Generate release notes</a></div>
+  <div>
+    <p class="eyebrow">Operations control plane</p>
+    <h1>Review releases. Change configuration. Keep the evidence.</h1>
+    <p class="lead">Configuration is Git-backed: release reviews are read-only, config changes become auditable GitLab merge requests, and Production execution stays a separate controlled step.</p>
+  </div>
+  <div class="hero-actions">
+    <a class="button primary" href="/configuration/review">Review release config</a>
+    <a class="button secondary" href="/configuration/change">Change configuration</a>
+  </div>
 </section>
+
 <section class="metric-grid" aria-label="Portal metrics">
-  <article class="metric-card accent-blue"><div class="metric-top"><span class="metric-icon">⌘</span><span class="trend neutral">Quality gate</span></div><strong>{{ counts.SAFE + counts.REVIEW + counts.FATAL }}</strong><span>Config checks recorded</span></article>
-  <article class="metric-card accent-amber"><div class="metric-top"><span class="metric-icon">!</span><span class="trend">Needs eyes</span></div><strong>{{ counts.REVIEW }}</strong><span>Review findings</span></article>
-  <article class="metric-card accent-green"><div class="metric-top"><span class="metric-icon">◇</span><span class="trend neutral">Git source</span></div><strong>{{ repository_count }}</strong><span>Repositories available</span></article>
-  <article class="metric-card accent-violet"><div class="metric-top"><span class="metric-icon">▦</span><span class="trend neutral">Configured</span></div><strong>{{ profile_count }}</strong><span>Project config profiles</span></article>
+  <article class="metric-card accent-blue"><div class="metric-top"><span class="metric-icon">◫</span><span class="trend neutral">Source of truth</span></div><strong>{{ target_count }}</strong><span>Config targets mapped</span></article>
+  <article class="metric-card accent-green"><div class="metric-top"><span class="metric-icon">⌘</span><span class="trend neutral">xbank.cicd</span></div><strong>{{ 'Ready' if config_read_ready else 'Setup' }}</strong><span>Repository read integration</span></article>
+  <article class="metric-card accent-amber"><div class="metric-top"><span class="metric-icon">↗</span><span class="trend neutral">GitLab MR</span></div><strong>{{ 'Ready' if config_write_ready else 'Setup' }}</strong><span>Config change write path</span></article>
+  <article class="metric-card accent-violet"><div class="metric-top"><span class="metric-icon">◇</span><span class="trend neutral">Git source</span></div><strong>{{ repository_count }}</strong><span>Release repositories available</span></article>
 </section>
+
 <section class="dashboard-grid">
-  <article class="panel capability-panel"><div class="panel-heading"><div><p class="eyebrow">Active capabilities</p><h2>Operator tools</h2></div><span class="subtle">v0 workspace</span></div><div class="capability-list">
-    <a href="/config-compare" class="capability-card"><span class="capability-icon blue">⌘</span><span class="capability-copy"><strong>Configuration Intelligence</strong><small>Quick compare + project-aware quality gate</small></span><span class="capability-meta"><span class="status-pill safe">Active</span><span class="arrow">→</span></span></a>
-    <a href="/release-notes" class="capability-card"><span class="capability-icon green">◇</span><span class="capability-copy"><strong>Release Intelligence</strong><small>Git history, refs and ticket-key discovery</small></span><span class="capability-meta"><span class="status-pill review">Git-only</span><span class="arrow">→</span></span></a>
-    <div class="capability-card muted-card"><span class="capability-icon violet">↗</span><span class="capability-copy"><strong>Deployment Operations</strong><small>Durable Deployment Agent jobs and progress</small></span><span class="capability-meta"><span class="status-pill neutral">Next</span></span></div>
-  </div></article>
-  <article class="panel activity-panel"><div class="panel-heading"><div><p class="eyebrow">Evidence trail</p><h2>Recent activity</h2></div><a href="/runs" class="text-link">View all</a></div>{% if recent_runs %}<div class="activity-list">{% for run in recent_runs %}<div class="activity-row"><span class="status-dot {{ run.status|lower }}"></span><div class="activity-copy"><strong>{{ run.capability }}</strong><small>{{ run.actor }} · {{ run.started_at[:16].replace('T',' ') }} UTC</small></div><span class="status-pill {{ run.status|lower }}">{{ run.status }}</span></div>{% endfor %}</div>{% else %}<div class="empty-state compact"><span>◌</span><strong>No runs yet</strong><p>Your first configuration check or release note run will appear here.</p></div>{% endif %}</article>
+  <article class="panel capability-panel">
+    <div class="panel-heading"><div><p class="eyebrow">Configuration workflows</p><h2>Two different jobs, deliberately separated</h2></div><span class="subtle">Git-backed</span></div>
+    <div class="capability-list">
+      <a href="/configuration/review" class="capability-card">
+        <span class="capability-icon blue">◫</span>
+        <span class="capability-copy"><strong>Release Config Review</strong><small>Release output ↔ xbank.cicd · read-only · Araxis-style diff</small></span>
+        <span class="capability-meta"><span class="status-pill safe">Read only</span><span class="arrow">→</span></span>
+      </a>
+      <a href="/configuration/change" class="capability-card">
+        <span class="capability-icon violet">✎</span>
+        <span class="capability-copy"><strong>Change Configuration</strong><small>Edit source of truth → preview diff → branch + commit + GitLab MR</small></span>
+        <span class="capability-meta"><span class="status-pill review">Controlled</span><span class="arrow">→</span></span>
+      </a>
+      <a href="/release-notes" class="capability-card">
+        <span class="capability-icon green">◇</span>
+        <span class="capability-copy"><strong>Release Intelligence</strong><small>Git history, refs and ticket-key discovery</small></span>
+        <span class="capability-meta"><span class="status-pill review">Git-only</span><span class="arrow">→</span></span>
+      </a>
+    </div>
+  </article>
+
+  <article class="panel activity-panel">
+    <div class="panel-heading"><div><p class="eyebrow">Evidence trail</p><h2>Recent activity</h2></div><a href="/runs" class="text-link">View all</a></div>
+    {% if recent_runs %}
+      <div class="activity-list">
+        {% for run in recent_runs %}
+        <div class="activity-row"><span class="status-dot {{ run.status|lower }}"></span><div class="activity-copy"><strong>{{ run.capability }}</strong><small>{{ run.actor }} · {{ run.started_at[:16].replace('T',' ') }} UTC</small></div><span class="status-pill {{ run.status|lower }}">{{ run.status }}</span></div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state compact"><span>◌</span><strong>No operations yet</strong><p>A release review or config change request will appear here.</p></div>
+    {% endif %}
+  </article>
 </section>
-<section class="panel architecture-strip"><div><p class="eyebrow">Platform direction</p><h2>Catalog → Workflow → Controlled Execution</h2></div><div class="architecture-flow" aria-label="Platform flow"><span>Portal / API</span><b>→</b><span>Typed capability</span><b>→</b><span>Policy & evidence</span><b>→</b><span>Provider</span></div></section>
+
+<section class="panel architecture-strip">
+  <div><p class="eyebrow">Configuration lifecycle</p><h2>Git is the source of truth. The Portal owns workflow and evidence.</h2></div>
+  <div class="architecture-flow" aria-label="Config flow"><span>xbank.cicd</span><b>→</b><span>Review / MR</span><b>→</b><span>Approval</span><b>→</b><span>Controlled apply</span></div>
+</section>
 {% endblock %}

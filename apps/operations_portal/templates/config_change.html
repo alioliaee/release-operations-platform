@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block extra_head %}<link rel="stylesheet" href="{{ url_for('static', path='/configuration.css') }}">{% endblock %}
+{% block content %}
+<section class="page-heading cfg-page-heading">
+  <div>
+    <p class="eyebrow">Configuration / Change</p>
+    <h1>Propose a config change through Git, not around it.</h1>
+    <p class="lead">The Portal edits xbank.cicd source of truth, previews the exact structural diff, and creates a branch + commit + GitLab Merge Request. It does not merge the MR or apply Production configuration.</p>
+  </div>
+  <div class="cfg-source-badge"><span class="state-dot"></span><div><small>Target branch</small><strong>xbank.cicd · {{ cicd_branch }}</strong></div></div>
+</section>
+
+{% if not config_read_ready %}
+<div class="notice warning"><strong>xbank.cicd is not connected.</strong><span>Clone it to <code>{{ cicd_repo_path }}</code> before using Config Change.</span></div>
+{% elif not config_write_ready %}
+<div class="notice warning"><strong>Preview is available; MR creation is not configured.</strong><span>Enable authenticated operator identity and set <code>PORTAL_GITLAB_TOKEN</code> when you are ready to create GitLab MRs.</span></div>
+{% endif %}
+{% if error %}<div class="notice danger"><strong>Config change could not continue.</strong><span>{{ error }}</span></div>{% endif %}
+{% if mr %}
+<div class="notice success"><strong>Merge Request created.</strong><span>{{ mr.operation_id }} is now waiting for GitLab review. Merging the MR changes source of truth; Production apply remains a separate controlled operation.</span><a class="button secondary" href="{{ mr.merge_request_url }}" target="_blank" rel="noreferrer">Open MR ↗</a></div>
+{% endif %}
+
+<div class="cfg-change-layout">
+  <article class="panel">
+    <div class="panel-heading"><div><p class="eyebrow">1 · Select target</p><h2>Repository configuration</h2></div></div>
+    <form method="get" action="/configuration/change" class="cfg-target-form compact">
+      <label><span>Project</span><select name="project" required data-project-select>
+        <option value="">Choose project…</option>
+        {% for project in targets %}<option value="{{ project }}" {% if selected_project == project %}selected{% endif %}>{{ project }}</option>{% endfor %}
+      </select></label>
+      <label><span>Environment</span><select name="environment" required data-environment-select>
+        <option value="">Choose environment…</option>
+        {% for project, environments in targets.items() %}{% for env in environments %}
+        <option value="{{ env }}" data-project="{{ project }}" {% if selected_project == project and selected_environment == env %}selected{% endif %}>{{ env }}</option>
+        {% endfor %}{% endfor %}
+      </select></label>
+      {% if files %}
+      <label class="span-two"><span>Configuration file</span><select name="file" required>
+        <option value="">Choose file…</option>
+        {% for item in files %}<option value="{{ item }}" {% if selected_file == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
+      </select></label>
+      {% endif %}
+      <button class="button secondary" type="submit">Load from xbank.cicd</button>
+    </form>
+  </article>
+
+  {% if snapshot %}
+  <article class="panel cfg-editor-panel">
+    <div class="panel-heading"><div><p class="eyebrow">2 · Edit & preview</p><h2>{{ snapshot.file_path }}</h2></div><span class="subtle">Baseline {{ snapshot.branch_commit[:12] }}</span></div>
+    <form method="post" action="/configuration/change/preview">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="project" value="{{ selected_project }}">
+      <input type="hidden" name="environment" value="{{ selected_environment }}">
+      <input type="hidden" name="file_path" value="{{ snapshot.file_path }}">
+      <label class="cfg-reason"><span>Reason / change context</span><input name="reason" value="{{ reason or '' }}" placeholder="Why is this configuration changing?"></label>
+      <div class="cfg-editor-meta"><span>Current source: <code>{{ cicd_branch }}</code></span><span>Raw config is not copied into SQLite history.</span></div>
+      <textarea name="proposed_content" class="cfg-code-editor" spellcheck="false" required>{{ preview.desired_content if preview else snapshot.content }}</textarea>
+      <div class="cfg-form-actions"><button class="button primary" type="submit">Preview structural diff</button><span>No branch or MR is created at this step.</span></div>
+    </form>
+  </article>
+  {% endif %}
+</div>
+
+{% if preview %}
+<article class="panel cfg-preview-panel">
+  <div class="panel-heading"><div><p class="eyebrow">3 · Review immutable baseline</p><h2>Proposed change</h2></div><span class="status-pill review">{{ preview.diffs|length }} change(s)</span></div>
+  <div class="cfg-evidence-bar">
+    <span><b>Operation</b> <code>{{ preview.operation_id }}</code></span>
+    <span><b>Baseline</b> <code>{{ preview.snapshot.branch_commit[:12] }}</code></span>
+    <span><b>Desired hash</b> <code>{{ preview.desired_hash[:12] }}</code></span>
+  </div>
+  <div class="cfg-diff-table">
+    <div class="cfg-diff-head"><span>Path</span><span>Current xbank.cicd</span><span>Proposed</span></div>
+    {% for diff in preview.diffs %}
+    <div class="cfg-diff-row type-{{ diff.change_type|lower }}">
+      <div class="cfg-path"><span class="cfg-change-type">{{ diff.change_type }}</span><code>{{ diff.path }}</code></div>
+      <pre>{{ diff.release_value|display_value }}</pre>
+      <pre>{{ diff.cicd_value|display_value }}</pre>
+    </div>
+    {% endfor %}
+  </div>
+
+  <form method="post" action="/configuration/change/submit" class="cfg-submit-box">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="project" value="{{ selected_project }}">
+    <input type="hidden" name="environment" value="{{ selected_environment }}">
+    <input type="hidden" name="file_path" value="{{ preview.snapshot.file_path }}">
+    <textarea name="proposed_content" hidden>{{ preview.desired_content }}</textarea>
+    <input type="hidden" name="reason" value="{{ preview.reason|e }}">
+    <input type="hidden" name="operation_id" value="{{ preview.operation_id }}">
+    <input type="hidden" name="baseline_commit" value="{{ preview.snapshot.branch_commit }}">
+    <input type="hidden" name="baseline_file_commit" value="{{ preview.snapshot.file_commit }}">
+    <div><strong>Create GitLab change request</strong><p>This creates a new branch, commits this exact file content and opens an MR into <code>{{ cicd_branch }}</code>. It does not auto-merge.</p></div>
+    <button class="button primary" type="submit" {% if not config_write_ready or mr %}disabled{% endif %}>Create branch + MR</button>
+  </form>
+</article>
+{% endif %}
+
+<script>
+(() => {
+  const p = document.querySelector('[data-project-select]');
+  const e = document.querySelector('[data-environment-select]');
+  if (!p || !e) return;
+  const filter = () => {
+    [...e.options].forEach((o, i) => { if (i) o.hidden = !!p.value && o.dataset.project !== p.value; });
+    if (e.selectedOptions[0]?.hidden) e.value = '';
+  };
+  p.addEventListener('change', filter); filter();
+})();
+</script>
+{% endblock %}

@@ -4,6 +4,7 @@ import os
 import unittest
 
 os.environ.setdefault("PORTAL_AUTH_MODE", "disabled")
+os.environ.setdefault("PORTAL_CICD_FETCH_ENABLED", "false")
 
 from fastapi.testclient import TestClient
 
@@ -16,11 +17,23 @@ class PortalRouteRenderingTests(unittest.TestCase):
         cls.client = TestClient(app)
 
     def test_operator_pages_render(self) -> None:
-        for path in ("/", "/config-compare", "/release-notes", "/runs", "/login"):
+        for path in (
+            "/",
+            "/configuration/review",
+            "/configuration/change",
+            "/release-notes",
+            "/runs",
+            "/login",
+        ):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(200, response.status_code)
                 self.assertIn("text/html", response.headers.get("content-type", ""))
+
+    def test_legacy_config_compare_redirects_to_release_review(self) -> None:
+        response = self.client.get("/config-compare", follow_redirects=False)
+        self.assertEqual(308, response.status_code)
+        self.assertEqual("/configuration/review", response.headers["location"])
 
     def test_health_endpoint(self) -> None:
         response = self.client.get("/healthz")

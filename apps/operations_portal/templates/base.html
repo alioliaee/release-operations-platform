@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{ title }} · {{ app_name }}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  {% block extra_head %}{% endblock %}
   <script defer src="{{ url_for('static', path='/app.js') }}"></script>
 </head>
 <body class="page-{{ page }}">
@@ -19,9 +20,14 @@
       <nav class="nav" aria-label="Primary navigation">
         <p class="nav-label">Workspace</p>
         <a href="/" class="nav-item {% if page == 'dashboard' %}active{% endif %}"><span class="nav-icon">⌂</span><span>Overview</span></a>
-        <a href="/config-compare" class="nav-item {% if page == 'config' %}active{% endif %}"><span class="nav-icon">⌘</span><span>Config Intelligence</span></a>
+
+        <p class="nav-label nav-spacer">Configuration</p>
+        <a href="/configuration/review" class="nav-item {% if page == 'config-review' %}active{% endif %}"><span class="nav-icon">◫</span><span>Release Review</span></a>
+        <a href="/configuration/change" class="nav-item {% if page == 'config-change' %}active{% endif %}"><span class="nav-icon">✎</span><span>Change Config</span></a>
+        <a href="/runs" class="nav-item {% if page == 'runs' %}active{% endif %}"><span class="nav-icon">↻</span><span>History</span></a>
+
+        <p class="nav-label nav-spacer">Release</p>
         <a href="/release-notes" class="nav-item {% if page == 'release-notes' %}active{% endif %}"><span class="nav-icon">◇</span><span>Release Intelligence</span></a>
-        <a href="/runs" class="nav-item {% if page == 'runs' %}active{% endif %}"><span class="nav-icon">↻</span><span>Run History</span></a>
 
         <p class="nav-label nav-spacer">Coming next</p>
         <span class="nav-item disabled"><span class="nav-icon">↗</span><span>Deployments</span><span class="soon">Soon</span></span>

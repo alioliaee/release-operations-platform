@@ -1,5 +1,29 @@
 {% extends "base.html" %}
 {% block content %}
-<section class="page-heading"><div><p class="eyebrow">Evidence trail</p><h1>Operational run history.</h1><p class="lead">Who ran what, when it ran, and what the policy engine returned—without persisting raw configuration payloads.</p></div></section>
-<article class="panel"><div class="panel-heading"><div><p class="eyebrow">Local audit index</p><h2>Recent runs</h2></div><span class="subtle">Last {{ runs|length }} records</span></div>{% if runs %}<div class="table-wrap"><table class="runs-table"><thead><tr><th>Run</th><th>Capability</th><th>Actor</th><th>Status</th><th>Started</th><th>Evidence hash</th></tr></thead><tbody>{% for run in runs %}<tr><td><code>{{ run.run_id }}</code></td><td>{{ run.capability }}</td><td>{{ run.actor }}</td><td><span class="status-pill {{ run.status|lower }}">{{ run.status }}</span></td><td>{{ run.started_at[:19].replace('T',' ') }} UTC</td><td><code>{{ run.input_hash[:12] if run.input_hash else '—' }}</code></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><span>↻</span><strong>No operational runs recorded</strong><p>Run a configuration comparison or release analysis to start the evidence trail.</p></div>{% endif %}</article>
+<section class="page-heading"><div><p class="eyebrow">Evidence trail</p><h1>Configuration and release history.</h1><p class="lead">Portal actions are indexed here; GitLab remains authoritative for branch, commit and MR history.</p></div></section>
+<article class="panel">
+  <div class="panel-heading"><div><p class="eyebrow">Local audit index</p><h2>Recent operations</h2></div><span class="subtle">Last {{ runs|length }} records</span></div>
+  {% if runs %}
+  <div class="table-wrap"><table class="runs-table"><thead><tr><th>Operation</th><th>Capability</th><th>Actor</th><th>Status</th><th>Started</th><th>Context</th></tr></thead><tbody>
+    {% for run in runs %}
+    <tr>
+      <td><code>{{ run.run_id }}</code></td>
+      <td>{{ run.capability }}</td>
+      <td>{{ run.actor }}</td>
+      <td><span class="status-pill {{ run.status|lower }}">{{ run.status }}</span></td>
+      <td>{{ run.started_at[:19].replace('T',' ') }} UTC</td>
+      <td>
+        {% if run.summary.get('merge_request_url') %}
+          <div><a class="text-link" href="{{ run.summary.merge_request_url }}" target="_blank" rel="noreferrer">MR !{{ run.summary.merge_request_iid }} ↗</a>
+          {% if run.summary.get('merged_by') %}<small>merged by {{ run.summary.merged_by }}{% if run.summary.get('merged_at') %} · {{ run.summary.merged_at[:19].replace('T',' ') }} UTC{% endif %}</small>{% endif %}</div>
+        {% elif run.summary.get('project') %}<span>{{ run.summary.project }}{% if run.summary.get('environment') %} · {{ run.summary.environment }}{% endif %}</span>
+        {% else %}<code>{{ run.input_hash[:12] if run.input_hash else '—' }}</code>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <div class="empty-state"><span>↻</span><strong>No operations recorded</strong><p>Run a release config review or create a config change request to start the evidence trail.</p></div>
+  {% endif %}
+</article>
 {% endblock %}
