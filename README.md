@@ -13,6 +13,12 @@ deployment orchestration, production telemetry, and bounded AI-assisted operatio
 - Build Operations Portal
 - Introduce a read-only bounded AI Operations Agent
 
+## Current Components
+
+- `components/configuration_management/` — UI-independent ServiceStore configuration client and structural JSON diff extracted from the legacy desktop editor.
+- `tools/legacy/servicestore-editor/` — migration notes for the reviewed Tkinter ServiceStore editor.
+- `docs/architecture/` — accepted target architecture and supporting architecture records.
+
 ## Security
 
 Do not commit:
