@@ -1,5 +1,20 @@
 # Project Change Log
 
+## 2026-09-16 — Transitional Release Tool Import
+
+### Added
+
+- Imported the current configuration merge / SAFE-REVIEW-FATAL quality-gate engine to `tools/config-merge/merge-json.py` without changing its compatibility behavior.
+- Imported the current Git/Jira HTML release-notes generator to `tools/release-notes/generate-release-notes.py` as the platform migration baseline.
+- Added `tools/README.md` and per-tool usage/transition notes so both utilities remain usable outside Jenkins during migration.
+- Updated the tool inventory and root component list with the canonical platform-repository locations.
+
+### Transition direction
+
+- Active compatibility tools live under `tools/`, not `tools/legacy/`.
+- Jenkins may continue executing its existing `xbank.cicd` copies during the overlap, but behavior changes must not drift silently from the platform-repository baselines.
+- The future Operations Portal must call reusable backend capabilities rather than duplicate merge or release-note rules in UI code.
+
 ## 2026-09-16 — Jira Operation Mining & Typed Operations Baseline
 
 ### Added
