@@ -1,0 +1,39 @@
+name: Operations Portal Tests
+
+on:
+  push:
+    paths:
+      - "apps/operations_portal/**"
+      - "tools/config-merge/**"
+      - "tests/operations_portal/**"
+      - "requirements.txt"
+      - ".github/workflows/operations-portal-tests.yml"
+  pull_request:
+    paths:
+      - "apps/operations_portal/**"
+      - "tools/config-merge/**"
+      - "tests/operations_portal/**"
+      - "requirements.txt"
+      - ".github/workflows/operations-portal-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run Operations Portal service tests
+        env:
+          PYTHONPATH: .
+        run: python -m unittest discover -s tests/operations_portal -p 'test_*.py' -v

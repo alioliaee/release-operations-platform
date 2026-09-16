@@ -29,6 +29,7 @@ shell/SQL executor.
 
 ## Current Components
 
+- `apps/operations_portal/` — FastAPI/Jinja operator portal v0 with dashboard UX, Quick/Project configuration comparison, Git-only release intelligence, local operator identity option and SQLite run/evidence history.
 - `components/configuration_management/` — UI-independent ServiceStore client, structural JSON diff, Release/Emergency Change correlation, strict Production four-eyes approval, preview/baseline protection, approval binding, durable workflow metadata and append-only audit support.
 - `tools/config-merge/` — active transitional release-time Base/Override merge and SAFE/REVIEW/FATAL quality-gate capability imported from the current Jenkins flow.
 - `tools/release-notes/` — active transitional Git/Jira release-notes generator imported from the current Jenkins flow.

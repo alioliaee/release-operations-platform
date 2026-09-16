@@ -1,0 +1,21 @@
+[Unit]
+Description=Wepod Release & Operations Portal
+After=network.target
+
+[Service]
+Type=simple
+User=releaseops
+Group=releaseops
+WorkingDirectory=/opt/release-operations-platform
+EnvironmentFile=/etc/release-operations-portal/portal.env
+ExecStart=/opt/release-operations-platform/.venv/bin/uvicorn apps.operations_portal.main:app --host 127.0.0.1 --port 8080 --workers 1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/release-operations-portal
+
+[Install]
+WantedBy=multi-user.target

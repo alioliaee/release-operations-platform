@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title }} · {{ app_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  <script defer src="{{ url_for('static', path='/app.js') }}"></script>
+</head>
+<body class="page-{{ page }}">
+  {% if page != 'login' %}
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="/" aria-label="Operations Portal home">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span></span>
+        <span class="brand-copy"><strong>Wepod</strong><small>Release & Operations</small></span>
+      </a>
+
+      <nav class="nav" aria-label="Primary navigation">
+        <p class="nav-label">Workspace</p>
+        <a href="/" class="nav-item {% if page == 'dashboard' %}active{% endif %}"><span class="nav-icon">⌂</span><span>Overview</span></a>
+        <a href="/config-compare" class="nav-item {% if page == 'config' %}active{% endif %}"><span class="nav-icon">⌘</span><span>Config Intelligence</span></a>
+        <a href="/release-notes" class="nav-item {% if page == 'release-notes' %}active{% endif %}"><span class="nav-icon">◇</span><span>Release Intelligence</span></a>
+        <a href="/runs" class="nav-item {% if page == 'runs' %}active{% endif %}"><span class="nav-icon">↻</span><span>Run History</span></a>
+
+        <p class="nav-label nav-spacer">Coming next</p>
+        <span class="nav-item disabled"><span class="nav-icon">↗</span><span>Deployments</span><span class="soon">Soon</span></span>
+        <span class="nav-item disabled"><span class="nav-icon">✓</span><span>Approvals</span><span class="soon">Soon</span></span>
+        <span class="nav-item disabled"><span class="nav-icon">✦</span><span>AI Operations</span><span class="soon">Soon</span></span>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="environment-chip"><span class="pulse-dot"></span>{{ portal_environment }}</div>
+        <div class="operator-card">
+          <span class="avatar">{{ actor[:1]|upper if actor else '?' }}</span>
+          <div><strong>{{ actor or 'Anonymous' }}</strong><small>Operator</small></div>
+          {% if not auth_disabled %}<form method="post" action="/logout"><button class="icon-button" title="Sign out" aria-label="Sign out">↪</button></form>{% endif %}
+        </div>
+      </div>
+    </aside>
+
+    <section class="content-shell">
+      <header class="topbar">
+        <button class="mobile-menu" type="button" data-sidebar-toggle aria-label="Open navigation">☰</button>
+        <div class="crumb"><span>Operations Portal</span><span>/</span><strong>{{ title }}</strong></div>
+        <div class="topbar-actions">
+          {% if auth_disabled %}<span class="mode-warning" title="Authentication is disabled">Dev auth</span>{% endif %}
+          <span class="system-state"><span class="state-dot"></span>Control plane online</span>
+        </div>
+      </header>
+      <main class="main-content">{% block content %}{% endblock %}</main>
+    </section>
+  </div>
+  {% else %}{% block login_content %}{% endblock %}{% endif %}
+</body>
+</html>
