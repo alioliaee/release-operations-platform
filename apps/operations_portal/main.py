@@ -71,7 +71,7 @@ def healthz() -> dict[str, str]:
 def login_page(request: Request, next: str = "/") -> HTMLResponse:
     context = base_context(request, page="login", title="Sign in")
     context["next"] = next if next.startswith("/") else "/"
-    return templates.TemplateResponse("login.html", context)
+    return templates.TemplateResponse(request=request, name="login.html", context=context)
 
 
 @app.post("/login", response_class=HTMLResponse)
@@ -93,7 +93,7 @@ def login_submit(
 
     context = base_context(request, page="login", title="Sign in")
     context.update({"next": next, "error": "Username or password is not valid."})
-    return templates.TemplateResponse("login.html", context, status_code=401)
+    return templates.TemplateResponse(request=request, name="login.html", context=context, status_code=401)
 
 
 @app.post("/logout")
@@ -117,7 +117,7 @@ def dashboard(request: Request):
             "profile_count": sum(len(environments) for environments in settings.config_profiles.values()),
         }
     )
-    return templates.TemplateResponse("dashboard.html", context)
+    return templates.TemplateResponse(request=request, name="dashboard.html", context=context)
 
 
 @app.get("/config-compare", response_class=HTMLResponse)
@@ -131,7 +131,7 @@ def config_compare_page(request: Request, mode: str = "quick"):
             "profiles": settings.config_profiles,
         }
     )
-    return templates.TemplateResponse("config_compare.html", context)
+    return templates.TemplateResponse(request=request, name="config_compare.html", context=context)
 
 
 @app.post("/config-compare/quick", response_class=HTMLResponse)
@@ -162,7 +162,7 @@ async def config_compare_quick(
             summary={"counts": result.counts, "event_count": len(result.events)},
         )
         context.update({"result": result, "run": run})
-        return templates.TemplateResponse("config_compare.html", context)
+        return templates.TemplateResponse(request=request, name="config_compare.html", context=context)
     except (ConfigMergeError, ValueError) as exc:
         history.record(
             capability="config-compare.quick",
@@ -173,7 +173,7 @@ async def config_compare_quick(
             summary={"error": str(exc)[:500]},
         )
         context["error"] = str(exc)
-        return templates.TemplateResponse("config_compare.html", context, status_code=400)
+        return templates.TemplateResponse(request=request, name="config_compare.html", context=context, status_code=400)
 
 
 @app.post("/config-compare/project", response_class=HTMLResponse)
@@ -203,7 +203,7 @@ def config_compare_project(
             summary={"project": project, "environment": environment, "counts": result.counts, "files": len(result.items)},
         )
         context.update({"project_result": result, "run": run})
-        return templates.TemplateResponse("config_compare.html", context)
+        return templates.TemplateResponse(request=request, name="config_compare.html", context=context)
     except (ConfigMergeError, ValueError) as exc:
         history.record(
             capability="config-compare.project",
@@ -214,7 +214,7 @@ def config_compare_project(
             summary={"project": project, "environment": environment, "error": str(exc)[:500]},
         )
         context["error"] = str(exc)
-        return templates.TemplateResponse("config_compare.html", context, status_code=400)
+        return templates.TemplateResponse(request=request, name="config_compare.html", context=context, status_code=400)
 
 
 @app.get("/release-notes", response_class=HTMLResponse)
@@ -223,7 +223,7 @@ def release_notes_page(request: Request):
         return redirect
     context = base_context(request, page="release-notes", title="Release intelligence")
     context.update({"repositories": release_notes.list_repositories(), "jira_state": "Unavailable from Linux Portal · Git-only mode"})
-    return templates.TemplateResponse("release_notes.html", context)
+    return templates.TemplateResponse(request=request, name="release_notes.html", context=context)
 
 
 @app.post("/release-notes", response_class=HTMLResponse)
@@ -258,7 +258,7 @@ def release_notes_generate(
             summary={"repository": repository, "commit_count": len(result.commits), "ticket_count": len(result.tickets)},
         )
         context.update({"result": result, "run": run})
-        return templates.TemplateResponse("release_notes.html", context)
+        return templates.TemplateResponse(request=request, name="release_notes.html", context=context)
     except ReleaseNotesError as exc:
         history.record(
             capability="release-notes.git",
@@ -269,7 +269,7 @@ def release_notes_generate(
             summary={"repository": repository, "error": str(exc)[:500]},
         )
         context["error"] = str(exc)
-        return templates.TemplateResponse("release_notes.html", context, status_code=400)
+        return templates.TemplateResponse(request=request, name="release_notes.html", context=context, status_code=400)
 
 
 @app.get("/runs", response_class=HTMLResponse)
@@ -278,4 +278,4 @@ def runs_page(request: Request):
         return redirect
     context = base_context(request, page="runs", title="Run history")
     context["runs"] = history.recent(100)
-    return templates.TemplateResponse("runs.html", context)
+    return templates.TemplateResponse(request=request, name="runs.html", context=context)
