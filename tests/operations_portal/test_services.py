@@ -23,6 +23,15 @@ class ConfigMergeServiceTests(unittest.TestCase):
         self.assertEqual(1, result.counts["SAFE"])
         self.assertIn('"Enabled": true', result.merged_text or "")
 
+    def test_quick_compare_accepts_json5_syntax(self) -> None:
+        service = ConfigMergeService(REPO_ROOT / "tools" / "config-merge" / "merge-json.py")
+        result = service.analyze_bytes(
+            base_bytes=b'{Feature: {Enabled: false,}}',
+            override_bytes=b'{// environment override\nFeature: {Enabled: true,},}',
+        )
+        self.assertEqual("SAFE", result.status)
+        self.assertIn('"Enabled": true', result.merged_text or "")
+
 
 class RunHistoryStoreTests(unittest.TestCase):
     def test_history_stores_metadata(self) -> None:
