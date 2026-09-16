@@ -46,6 +46,7 @@ def approval(approver_id="approver"):
         approver=actor(approver_id),
         approved_at=datetime(2026, 9, 16, 12, 0, tzinfo=timezone.utc),
         reference="approval-123",
+        approved_after_hash=canonical_json_hash({"feature": True}),
     )
 
 
@@ -58,6 +59,7 @@ def request(**overrides):
         approval=approval(),
         reason="Release configuration update",
         new_config={"feature": True},
+        expected_current_hash=canonical_json_hash({"feature": False}),
     )
     data.update(overrides)
     return ConfigurationChangeRequest(**data)
@@ -104,7 +106,10 @@ class ChangeControlTests(unittest.TestCase):
         client = FakeClient({"feature": True})
         service = ConfigurationChangeService(client, sink)
 
-        result = service.apply_change(request(), token="token")
+        result = service.apply_change(
+            request(expected_current_hash=canonical_json_hash({"feature": True})),
+            token="token",
+        )
 
         self.assertFalse(result.applied)
         self.assertEqual([], client.set_calls)
@@ -148,6 +153,51 @@ class ChangeControlTests(unittest.TestCase):
         self.assertEqual([], client.set_calls)
         self.assertEqual(AuditEventType.REJECTED, sink.events[-1].event_type)
 
+    def test_preview_returns_baseline_and_desired_hashes(self):
+        service = ConfigurationChangeService(
+            FakeClient({"feature": False}),
+            InMemoryAuditSink(),
+        )
+        preview = service.preview_change(
+            platform="ios",
+            environment="prod",
+            new_config={"feature": True},
+            token="token",
+        )
+        self.assertEqual(
+            canonical_json_hash({"feature": False}),
+            preview.before_hash,
+        )
+        self.assertEqual(
+            canonical_json_hash({"feature": True}),
+            preview.after_hash,
+        )
+        self.assertEqual("feature", preview.changes[0].path)
+
+    def test_production_requires_preview_baseline_hash(self):
+        service = ConfigurationChangeService(
+            FakeClient({"feature": False}),
+            InMemoryAuditSink(),
+        )
+        with self.assertRaises(ChangePolicyError):
+            service.apply_change(
+                request(expected_current_hash=None),
+                token="token",
+            )
+
+    def test_approval_must_match_desired_config_hash(self):
+        bad_approval = ApprovalRecord(
+            approver=actor("approver"),
+            approved_at=datetime(2026, 9, 16, 12, 0, tzinfo=timezone.utc),
+            approved_after_hash=canonical_json_hash({"feature": "different"}),
+        )
+        service = ConfigurationChangeService(
+            FakeClient({"feature": False}),
+            InMemoryAuditSink(),
+        )
+        with self.assertRaises(ChangePolicyError):
+            service.apply_change(request(approval=bad_approval), token="token")
+
     def test_sensitive_values_are_redacted(self):
         changes = build_field_changes(
             {"Database": {"Password": "old-secret"}, "Feature": False},
@@ -183,8 +233,8 @@ class ChangeControlTests(unittest.TestCase):
             self.assertEqual(result.change_id, payload["change_id"])
             self.assertEqual("approver", payload["approver_id"])
             self.assertEqual(
-                "2026-09-16T12:00:00+00:00",
-                payload["approved_at"],
+                canonical_json_hash({"feature": True}),
+                payload["approved_after_hash"],
             )
 
 
