@@ -2,13 +2,14 @@
 {% block extra_head %}
 <link rel="stylesheet" href="{{ url_for('static', path='/configuration.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', path='/runtime-configuration.css') }}">
+<script defer src="{{ url_for('static', path='/runtime-config-editor.js') }}"></script>
 {% endblock %}
 {% block content %}
 <section class="page-heading cfg-page-heading">
   <div>
     <p class="eyebrow">مدیریت کانفیگ / Runtime</p>
     <h1>کانفیگ زنده ServiceStore را کنترل‌شده تغییر بده.</h1>
-    <p class="lead">مقدار فعلی را از ServiceStore بخوان، اختلاف را Preview کن و برای Production یک درخواست Four-Eyes بساز. تغییر خارج از نسخه هم با Change/Incident ID مجاز است و همان کنترل‌های Production را دارد.</p>
+    <p class="lead">کل JSON فعلی از GET خوانده می‌شود، همان سند کامل ویرایش و اعتبارسنجی می‌شود و در Apply همان سند کامل به SET ارسال می‌شود؛ این مسیر PATCH نیست.</p>
   </div>
   <div class="cfg-source-badge">
     <span class="state-dot {% if runtime_read_ready %}clean{% endif %}"></span>
@@ -19,7 +20,7 @@
 {% if not runtime_read_ready %}
 <div class="notice warning"><strong>ServiceStore هنوز به Portal متصل نیست.</strong><span>متغیرهای <code>PORTAL_SERVICESTORE_*</code> را روی سرور Portal تنظیم کن. تا آن زمان این صفحه هیچ writeای انجام نمی‌دهد.</span></div>
 {% elif not runtime_write_ready %}
-<div class="notice warning"><strong>خواندن و Preview فعال است؛ Write غیرفعال است.</strong><span>برای Create / Approve / Apply باید <code>PORTAL_AUTH_MODE=local</code> باشد تا هویت انسانی واقعی ثبت شود.</span></div>
+<div class="notice warning"><strong>خواندن و Preview فعال است؛ Write غیرفعال است.</strong><span>برای Create / Approve / Apply باید هویت انسانی معتبر فعال باشد.</span></div>
 {% endif %}
 {% if error %}<div class="notice danger"><strong>عملیات Runtime Config انجام نشد.</strong><span>{{ error }}</span></div>{% endif %}
 
@@ -57,7 +58,7 @@
 
 {% if current_json or proposed_content %}
 <article class="panel runtime-editor-panel">
-  <div class="panel-heading"><div><p class="eyebrow">مرحله ۲ · ویرایش و Preview</p><h2><bdi dir="ltr">{{ selected_platform }} / {{ selected_environment }}</bdi></h2></div><span class="subtle">Source: ServiceStore</span></div>
+  <div class="panel-heading"><div><p class="eyebrow">مرحله ۲ · ویرایش و Preview</p><h2><bdi dir="ltr">{{ selected_platform }} / {{ selected_environment }}</bdi></h2></div><span class="subtle">GET → value → edit full JSON → SET full JSON</span></div>
   <form method="post" action="/configuration/runtime/preview">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <input type="hidden" name="platform" value="{{ selected_platform }}">
@@ -66,11 +67,22 @@
     <div class="runtime-reference-grid">
       <label class="cfg-reason"><span>دلیل تغییر</span><input name="reason" value="{{ reason or '' }}" placeholder="چرا این تغییر لازم است؟"></label>
       <label class="cfg-reason"><span>Release ID (اختیاری)</span><input name="release_id" value="{{ release_id or '' }}" placeholder="REL-3.14.0"></label>
-      <label class="cfg-reason"><span>Change / Incident ID (برای تغییر خارج نسخه)</span><input name="emergency_change_id" value="{{ emergency_change_id or '' }}" placeholder="INC-2026-00123"></label>
+      <label class="cfg-reason"><span>Change / Incident ID</span><input name="emergency_change_id" value="{{ emergency_change_id or '' }}" placeholder="INC-2026-00123"></label>
     </div>
     <div class="runtime-hint">برای ساخت درخواست باید حداقل یکی از Release ID یا Change/Incident ID مقدار داشته باشد. Preview بدون مرجع هم قابل مشاهده است.</div>
-    <textarea name="proposed_content" class="cfg-code-editor runtime-editor" dir="ltr" spellcheck="false" required>{{ proposed_content if proposed_content is defined and proposed_content else current_json }}</textarea>
-    <div class="cfg-form-actions"><button class="button primary" type="submit">Preview اختلاف Runtime</button><span>Preview فقط GET از ServiceStore انجام می‌دهد و هیچ مقداری را تغییر نمی‌دهد.</span></div>
+
+    <div class="runtime-editor-toolbar">
+      <div class="runtime-editor-state"><span class="json-state" data-json-status>در حال بررسی…</span><span class="dirty-state" data-dirty-state>بدون تغییر</span></div>
+      <div class="runtime-editor-tools">
+        <label class="runtime-search"><span>⌕</span><input type="search" data-json-search placeholder="جستجو در JSON"><small data-search-count></small></label>
+        <button class="button secondary small" type="button" data-json-format>مرتب‌سازی JSON</button>
+        <button class="button secondary small" type="button" data-json-reset>بازگشت به نسخه GET</button>
+      </div>
+    </div>
+    <div class="json-error" data-json-error></div>
+    {% set editor_value = proposed_content if proposed_content is defined and proposed_content else current_json %}
+    <textarea name="proposed_content" class="cfg-code-editor runtime-editor" dir="ltr" spellcheck="false" required data-runtime-editor data-baseline="{{ current_json|default(editor_value)|e }}">{{ editor_value }}</textarea>
+    <div class="cfg-form-actions"><button class="button primary" type="submit" data-preview-button>Preview اختلاف Runtime</button><span>اعتبارسنجی مرورگر فقط برای UX است؛ Backend دوباره JSON را parse و validate می‌کند.</span></div>
   </form>
 </article>
 {% endif %}
@@ -106,7 +118,7 @@
     <input type="hidden" name="emergency_change_id" value="{{ emergency_change_id|e }}">
     <input type="hidden" name="preview_before_hash" value="{{ preview.before_hash }}">
     <input type="hidden" name="preview_after_hash" value="{{ preview.after_hash }}">
-    <div><strong>ثبت درخواست تغییر Runtime</strong><p>Portal دوباره Baseline را از ServiceStore می‌خواند. اگر از زمان Preview تغییری رخ داده باشد درخواست ساخته نمی‌شود. Production وارد وضعیت <code>PENDING_APPROVAL</code> می‌شود.</p></div>
+    <div><strong>ثبت درخواست تغییر Runtime</strong><p>Portal دوباره Baseline را از Provider می‌خواند. اگر از زمان Preview تغییر کرده باشد درخواست ساخته نمی‌شود. در Apply نیز baseline دوباره کنترل می‌شود و سپس کل JSON تأییدشده نوشته می‌شود.</p></div>
     <button class="button primary" type="submit" {% if not runtime_write_ready or not preview.changes %}disabled{% endif %}>ثبت درخواست تغییر</button>
   </form>
 </article>
