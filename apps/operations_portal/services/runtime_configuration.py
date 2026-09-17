@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from components.configuration_management import (
     ActorIdentity,
@@ -17,18 +18,57 @@ from components.configuration_management import (
     IdentityKind,
     SQLiteAuditSink,
     SQLiteConfigurationChangeStore,
-    ServiceStoreClient,
-    ServiceStoreSettings,
     WorkflowStateError,
 )
+
+from .runtime_provider import RuntimeConfigurationProvider, ServiceStoreRuntimeProvider
 
 
 class RuntimeConfigurationPortalError(RuntimeError):
     """Portal-facing validation/setup error for Runtime Configuration."""
 
 
+class _ProviderClientAdapter:
+    """Expose any runtime provider through the domain client's existing contract."""
+
+    def __init__(self, provider: RuntimeConfigurationProvider) -> None:
+        self._provider = provider
+
+    def fetch_configuration(
+        self,
+        *,
+        platform: str,
+        environment: str,
+        token: str,
+    ) -> dict[str, Any]:
+        del token
+        return self._provider.read(platform=platform, environment=environment)
+
+    def set_configuration(
+        self,
+        *,
+        platform: str,
+        environment: str,
+        token: str,
+        config: Mapping[str, Any],
+    ) -> None:
+        del token
+        self._provider.write(
+            platform=platform,
+            environment=environment,
+            config=config,
+        )
+
+
 class RuntimeConfigurationPortalService:
-    """Operator-facing adapter around the configuration-management domain."""
+    """Operator-facing control plane around a pluggable runtime provider.
+
+    The provider owns transport-specific read/write behavior. The control plane
+    owns JSON validation, preview/diff, optimistic concurrency, approval, audit
+    and human identity. Existing callers may still configure ServiceStore via
+    base_url/token/environments/platforms; a future provider can instead be
+    injected directly through ``provider``.
+    """
 
     def __init__(
         self,
@@ -40,26 +80,36 @@ class RuntimeConfigurationPortalService:
         database_path: str | Path,
         auth_enabled: bool,
         timeout_seconds: float = 30.0,
+        provider: RuntimeConfigurationProvider | None = None,
     ) -> None:
-        self._token = (token or "").strip()
-        self._environments = dict(environments)
-        self._platforms = tuple(platforms)
         self._auth_enabled = auth_enabled
         self._store = SQLiteConfigurationChangeStore(database_path)
-        self._client: ServiceStoreClient | None = None
+        self._provider = provider
+        self._workflow_token = "provider-managed"
+
+        if self._provider is None:
+            clean_token = (token or "").strip()
+            if (
+                base_url
+                and base_url.strip()
+                and clean_token
+                and environments
+                and platforms
+            ):
+                self._provider = ServiceStoreRuntimeProvider(
+                    base_url=base_url,
+                    token=clean_token,
+                    environments=environments,
+                    platforms=platforms,
+                    timeout_seconds=timeout_seconds,
+                )
+
         self._change_service: ConfigurationChangeService | None = None
         self._workflow: ConfigurationApprovalWorkflow | None = None
-
-        if base_url and base_url.strip() and self._token and self._environments and self._platforms:
-            settings = ServiceStoreSettings(
-                base_url=base_url.strip(),
-                environments=self._environments,
-                platforms=self._platforms,
-                timeout_seconds=timeout_seconds,
-            )
-            self._client = ServiceStoreClient(settings)
+        if self._provider is not None:
+            provider_client = _ProviderClientAdapter(self._provider)
             self._change_service = ConfigurationChangeService(
-                self._client,
+                provider_client,  # type: ignore[arg-type]
                 SQLiteAuditSink(database_path),
             )
             self._workflow = ConfigurationApprovalWorkflow(
@@ -68,8 +118,12 @@ class RuntimeConfigurationPortalService:
             )
 
     @property
+    def provider_name(self) -> str:
+        return self._provider.name if self._provider is not None else "Not configured"
+
+    @property
     def read_ready(self) -> bool:
-        return self._client is not None and self._change_service is not None
+        return self._provider is not None and self._change_service is not None
 
     @property
     def write_ready(self) -> bool:
@@ -77,19 +131,15 @@ class RuntimeConfigurationPortalService:
 
     @property
     def platforms(self) -> tuple[str, ...]:
-        return self._platforms
+        return self._provider.platforms if self._provider is not None else ()
 
     @property
     def environments(self) -> tuple[str, ...]:
-        return tuple(self._environments.keys())
+        return self._provider.environments if self._provider is not None else ()
 
     def current(self, *, platform: str, environment: str) -> dict[str, Any]:
-        client = self._require_client()
-        return client.fetch_configuration(
-            platform=platform,
-            environment=environment,
-            token=self._token,
-        )
+        provider = self._require_provider()
+        return provider.read(platform=platform, environment=environment)
 
     def current_json(self, *, platform: str, environment: str) -> str:
         return json.dumps(
@@ -112,7 +162,7 @@ class RuntimeConfigurationPortalService:
             platform=platform,
             environment=environment,
             new_config=desired,
-            token=self._token,
+            token=self._workflow_token,
         )
         return preview, desired
 
@@ -139,7 +189,7 @@ class RuntimeConfigurationPortalService:
             new_config=desired,
             preview_before_hash=preview_before_hash,
             preview_after_hash=preview_after_hash,
-            token=self._token,
+            token=self._workflow_token,
             release_id=release_id,
             emergency_change_id=emergency_change_id,
         )
@@ -176,7 +226,7 @@ class RuntimeConfigurationPortalService:
         return workflow.apply(
             request_id,
             new_config=desired,
-            token=self._token,
+            token=self._workflow_token,
         )
 
     def get(self, request_id: str) -> ConfigurationChangeRecord:
@@ -185,17 +235,17 @@ class RuntimeConfigurationPortalService:
     def recent(self, limit: int = 25) -> list[ConfigurationChangeRecord]:
         return self._store.recent(limit)
 
-    def _require_client(self) -> ServiceStoreClient:
-        if self._client is None:
+    def _require_provider(self) -> RuntimeConfigurationProvider:
+        if self._provider is None:
             raise RuntimeConfigurationPortalError(
-                "Runtime Configuration is not connected to ServiceStore."
+                "Runtime Configuration provider is not configured."
             )
-        return self._client
+        return self._provider
 
     def _require_change_service(self) -> ConfigurationChangeService:
         if self._change_service is None:
             raise RuntimeConfigurationPortalError(
-                "Runtime Configuration is not connected to ServiceStore."
+                "Runtime Configuration provider is not configured."
             )
         return self._change_service
 
