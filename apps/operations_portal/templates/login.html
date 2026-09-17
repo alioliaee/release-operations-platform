@@ -6,6 +6,12 @@
     <p class="eyebrow">دسترسی اپراتور</p>
     <h1>ورود به کنترل‌پلین عملیات</h1>
     <p class="lead">تمام عملیات و شواهد به هویت اپراتور شما متصل می‌شوند.</p>
+    {% if portal_environment.lower().startswith('demo') %}
+    <div class="notice warning" style="margin-top:16px">
+      <strong>دموی آفلاین</strong>
+      <span>کاربران: <code>ali.demo</code>، <code>sara.approver</code>، <code>reza.ops</code> · رمز همه: <code>demo1234</code></span>
+    </div>
+    {% endif %}
     {% if error %}<div class="alert danger"><span>{{ error }}</span></div>{% endif %}
     <form method="post" action="/login" class="stack-form">
       <input type="hidden" name="next" value="{{ next }}">

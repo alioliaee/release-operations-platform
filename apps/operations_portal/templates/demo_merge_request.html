@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">GitLab · شبیه‌ساز آفلاین</p>
+    <h1>Merge Request آزمایشی <bdi dir="ltr">!{{ demo_mr_status.iid }}</bdi></h1>
+    <p class="lead">این صفحه هیچ اتصال شبکه‌ای ندارد. Merge کردن فقط state دمو و source-of-truth حافظه‌ای را تغییر می‌دهد تا رفتار واقعی workflow را ببینی.</p>
+  </div>
+  <span class="status-pill {{ 'safe' if demo_mr_status.state == 'merged' else 'review' }}">{{ 'MERGED' if demo_mr_status.state == 'merged' else 'OPEN' }}</span>
+</section>
+
+<article class="panel">
+  <div class="panel-heading">
+    <div><p class="eyebrow">شبیه‌سازی GitLab</p><h2>جزئیات تغییر</h2></div>
+    <code><bdi dir="ltr">{{ demo_mr_status.web_url }}</bdi></code>
+  </div>
+  {% if demo_mr %}
+  <div class="cfg-evidence-bar">
+    <span><b>Operation</b> <code>{{ demo_mr.operation_id }}</code></span>
+    <span><b>Project</b> <code>{{ demo_mr.project }}</code></span>
+    <span><b>Environment</b> <code>{{ demo_mr.environment }}</code></span>
+    <span><b>Requester</b> <code>{{ demo_mr.actor }}</code></span>
+  </div>
+  <div class="callout"><span>i</span><p><strong>Reason</strong><small>{{ demo_mr.reason or 'بدون توضیح' }}</small></p></div>
+  {% else %}
+  <div class="notice success"><strong>این MR نمونه‌ی از قبل merge شده است.</strong><span>برای دیدن flow کامل، از صفحه «تغییر کانفیگ Git» یک MR جدید بساز.</span></div>
+  {% endif %}
+
+  {% if demo_mr_status.state != 'merged' and demo_mr %}
+  <form method="post" action="/demo/gitlab/merge_requests/{{ demo_mr_status.iid }}/merge" style="margin-top:18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <button class="button primary" type="submit">Merge آزمایشی</button>
+    <span class="subtle">بعد از Merge، تاریخچه Portal وضعیت MR را به‌روزرسانی می‌کند و کانفیگ دمو نیز تغییر می‌کند.</span>
+  </form>
+  {% else %}
+  <div class="notice success" style="margin-top:18px"><strong>Merge انجام شده است.</strong><span>برای مشاهده evidence به تاریخچه عملیات برگرد.</span><a class="button secondary" href="/runs">مشاهده تاریخچه</a></div>
+  {% endif %}
+</article>
+{% endblock %}

@@ -10,15 +10,18 @@
     'runtime-config':'کانفیگ Runtime',
     'release-notes':'هوشمندی انتشار',
     'runs':'تاریخچه عملیات',
+    'demo-mr':'GitLab MR دمو',
     'login':'ورود'
   } %}
   <title>{{ page_titles.get(page, 'پرتال عملیات') }} · پرتال انتشار و عملیات ویپاد</title>
   <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
   {% block extra_head %}{% endblock %}
   <link rel="stylesheet" href="{{ url_for('static', path='/fa-theme.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='/demo.css') }}">
   <script defer src="{{ url_for('static', path='/app.js') }}"></script>
 </head>
 <body class="page-{{ page }}">
+  {% set is_demo = portal_environment.lower().startswith('demo') %}
   {% if page != 'login' %}
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
@@ -61,10 +64,18 @@
         <button class="mobile-menu" type="button" data-sidebar-toggle aria-label="باز کردن منو">☰</button>
         <div class="crumb"><span>پرتال عملیات</span><span>/</span><strong>{{ page_titles.get(page, title) }}</strong></div>
         <div class="topbar-actions">
-          {% if auth_disabled %}<span class="mode-warning" title="احراز هویت غیرفعال است">حالت توسعه</span>{% endif %}
-          <span class="system-state"><span class="state-dot"></span>کنترل‌پلین در دسترس است</span>
+          {% if is_demo %}
+          <div class="demo-switcher" aria-label="تعویض کاربر دمو">
+            <span class="mode-warning">دمو آفلاین</span>
+            <a href="/demo/switch/ali.demo?next={{ request.url.path }}" class="demo-actor {% if actor == 'ali.demo' %}active{% endif %}">علی</a>
+            <a href="/demo/switch/sara.approver?next={{ request.url.path }}" class="demo-actor {% if actor == 'sara.approver' %}active{% endif %}">سارا</a>
+            <a href="/demo/switch/reza.ops?next={{ request.url.path }}" class="demo-actor {% if actor == 'reza.ops' %}active{% endif %}">رضا</a>
+          </div>
+          {% elif auth_disabled %}<span class="mode-warning" title="احراز هویت غیرفعال است">حالت توسعه</span>{% endif %}
+          <span class="system-state"><span class="state-dot"></span>{{ 'Mock providers فعال' if is_demo else 'کنترل‌پلین در دسترس است' }}</span>
         </div>
       </header>
+      {% if is_demo %}<div class="demo-banner">حالت دمو آفلاین فعال است؛ GitLab، xbank.cicd، ServiceStore و داده‌های Release به‌صورت محلی شبیه‌سازی می‌شوند و هیچ درخواست شبکه‌ای ارسال نمی‌شود.</div>{% endif %}
       <main class="main-content">{% block content %}{% endblock %}</main>
     </section>
   </div>
