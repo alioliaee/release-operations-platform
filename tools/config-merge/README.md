@@ -125,3 +125,8 @@ Secret values never appear in any output, at any depth. With the
 `Services.CoreUrl` or `StartupJobs.Jobs[Name=Cleanup].Enabled`. `environments`
 are config folder names (`production`, `staging`, `disaster`). Each rule uses
 exactly one of `forbid` (a regular expression) or `requireNonEmpty: true`.
+
+Start new rules with `"severity": "REVIEW"` and a `files` filter (for example
+`["appsettings.json"]`). A rule without `files` checks every configuration file
+of the build, so a `requireNonEmpty` rule fails once per file that lacks the key.
+Switch a rule to `FATAL` only after it has run cleanly on real builds.

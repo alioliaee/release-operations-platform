@@ -3,25 +3,12 @@
   "rules": [
     {
       "id": "no-localhost-in-production",
-      "severity": "FATAL",
-      "environments": [
-        "production"
-      ],
-      "paths": [
-        "*Url*",
-        "ConnectionStrings.*"
-      ],
+      "severity": "REVIEW",
+      "environments": ["production"],
+      "files": ["appsettings.json"],
+      "paths": ["*Url*", "ConnectionStrings.*"],
       "forbid": "(?i)localhost|127\\.0\\.0\\.1",
-      "message": "Production must not point at local addresses."
-    },
-    {
-      "id": "main-db-required",
-      "severity": "FATAL",
-      "paths": [
-        "ConnectionStrings.Main"
-      ],
-      "requireNonEmpty": true,
-      "message": "The main database connection must be set."
+      "message": "Production should not point at local addresses."
     }
   ]
 }
