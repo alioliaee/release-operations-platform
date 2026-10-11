@@ -1,5 +1,24 @@
 # Project Change Log
 
+## 2026-10-11 — Configuration Check Redesign
+
+### Fixed
+
+- Secrets no longer reach configuration reports at any depth: nested keys, passwords inside connection strings and credentials in URLs are hidden; environment-only keys show key names only.
+- A `null` value in the new build filled by the environment is a normal update (`VALUE_SET`) instead of a FATAL type change; an environment `null` is a REVIEW (`VALUE_CLEARED`).
+- The merge now applies exactly what the report says (type-aware comparison instead of trimmed text); StartupJobs names are matched the same way in analysis and merge.
+
+### Added
+
+- `merge-json.py --gate`: one call that matches environment files by relative path, merges, compares findings with the last approved build (only new findings need a decision), lists final-configuration changes since that build, applies `config-rules.json` rule files and writes one Config-Review report.
+- Optional `CONFIG_REVIEW_SECRET_KEY` so a changed secret is shown as changed without revealing it.
+- `tools/config-merge/config-rules.example.json` and `tools/jenkins/Jenkinsfile` (reference copy of the pipeline using the gate and the Deployment Agent v2 release flow).
+- `tests/config_merge/` regression tests, run by the Operations Portal workflow.
+
+### Changed
+
+- An environment file matching several build files by name, or two environment files targeting one build file, now blocks the build instead of merging into all matches.
+
 ## 2026-09-16 — Git-backed Configuration Portal Workflow
 
 ### Changed

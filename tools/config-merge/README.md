@@ -75,3 +75,53 @@ These are intentionally documented before refactoring so compatibility is not ch
 - current Jenkins still owns some orchestration policy such as discovering matching Base/Override files and creating synthetic REVIEW events. That orchestration must be extracted before Jenkins can be retired.
 
 Do not change these behaviors casually while Jenkins still depends on this compatibility tool.
+
+## Gate mode (Jenkins)
+
+One call runs the whole release-time check:
+
+```bash
+python merge-json.py --gate config-gate-request.json
+```
+
+The request names the project, environment, build, config repository commit, one
+or more targets (`label`, `publishDir`, `configDir`, `configFolder`), the rules
+files, the report folder, the previous state file (may be empty) and where to
+write the new state. The tool:
+
+1. matches each environment file to the build file at the same relative path
+   (falls back to a unique file name; several matches block the build);
+2. merges with the strict policy above and writes the final files in place;
+3. compares every finding with the last approved build's state, so only new
+   findings need a decision;
+4. lists what changes in the final configuration compared with that build;
+5. applies `configs/config-rules.json` and `configs/<project>/config-rules.json`;
+6. writes `index.html`, `config-review.css`, `gate-summary.json`, `review.txt`
+   and `summary.txt` to the report folder, and the new state file.
+
+Exit code 0 means the summary was written; read its `status`
+(`SAFE`, `REVIEW` or `FATAL`). Exit code 1 means the tool failed.
+
+Secret values never appear in any output, at any depth. With the
+`CONFIG_REVIEW_SECRET_KEY` environment variable set, a secret is shown as
+`[REDACTED <hmac>]`, so a changed secret is visible as changed.
+
+### Rules file
+
+```json
+{
+  "schemaVersion": 1,
+  "rules": [
+    {"id": "no-localhost-in-production", "severity": "FATAL", "environments": ["production"],
+     "paths": ["*Url*", "ConnectionStrings.*"], "forbid": "(?i)localhost|127\\.0\\.0\\.1",
+     "message": "Production must not point at local addresses."},
+    {"id": "main-db-required", "severity": "FATAL", "paths": ["ConnectionStrings.Main"],
+     "requireNonEmpty": true, "message": "The main database connection must be set."}
+  ]
+}
+```
+
+`paths` and `files` use `*` as a wildcard over key paths such as
+`Services.CoreUrl` or `StartupJobs.Jobs[Name=Cleanup].Enabled`. `environments`
+are config folder names (`production`, `staging`, `disaster`). Each rule uses
+exactly one of `forbid` (a regular expression) or `requireNonEmpty: true`.

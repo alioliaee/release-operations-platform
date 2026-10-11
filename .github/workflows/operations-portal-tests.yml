@@ -7,6 +7,7 @@ on:
       - "components/configuration_management/**"
       - "tools/config-merge/**"
       - "tests/operations_portal/**"
+      - "tests/config_merge/**"
       - "requirements.txt"
       - ".github/workflows/operations-portal-tests.yml"
   pull_request:
@@ -15,6 +16,7 @@ on:
       - "components/configuration_management/**"
       - "tools/config-merge/**"
       - "tests/operations_portal/**"
+      - "tests/config_merge/**"
       - "requirements.txt"
       - ".github/workflows/operations-portal-tests.yml"
 
@@ -39,3 +41,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m unittest discover -s tests/operations_portal -p 'test_*.py' -v
+      - name: Run configuration merge tests
+        env:
+          PYTHONPATH: .
+        run: python -m unittest discover -s tests/config_merge -p 'test_*.py' -v

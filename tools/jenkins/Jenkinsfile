@@ -1,0 +1,1152 @@
+// ====================================================================
+// XBank Unified Pipeline - Deployment-Agent Versioned Release
+// ====================================================================
+// Version rules:
+//   exact tag v2.6.1 or 2.6.1       -> FileVersion 2.6.1.0
+//   exact tag 2.6.1.9               -> FileVersion 2.6.1.9
+//   exact tag 3.13.0.0-beta.1       -> FileVersion 3.13.0.0
+//   untagged commit after v2.6.1    -> FileVersion 2.6.1.<BUILD_NUMBER>
+// Every ZIP contains root/version.json, which the Deployment Agent records.
+//
+// Optional Agent integration is OFF by default. Before enabling it, create a
+// Jenkins Secret Text credential named "deploy-agent-totp-secret" containing
+// the same Base32 TOTP secret configured on the Deployment Agent.
+//
+// Release manifests (Deployment Agent v2):
+//   For every non-Production build of a project mapped in DEPLOY_AGENT_PROJECTS,
+//   the main ZIP is uploaded to /deploy/<agent project>/ together with
+//   <zip>.manifest.json (uploaded last). The Agent lists these releases, and
+//   deployctl can deploy them by version: deployctl deploy <project> --artifact <version>.
+//   Production builds and unmapped projects are uploaded to /deploy as before.
+//
+//   DEPLOY_WITH_AGENT submits a durable v2 job (POST /api/v2/deployments),
+//   approves it automatically when the Agent asks for approval, and follows it
+//   until SUCCEEDED, ROLLED_BACK or FAILED. The Agent downloads the ZIP from
+//   the FTP itself; Jenkins no longer uploads the ZIP to the Agent.
+
+def PROJECT_PATHS = [
+    'xbank': 'src\\App\\XBank.App.Api',
+    'xbank.oauth': 'XBank.OAuth\\XBank.OAuth.Api',
+    'xbank.coffer': 'Xbank.Coffer\\Xbank.Coffer.Api',
+    'xbank.marketing': 'XBank.Marketing\\XBank.Marketing.Api',
+    'xbank.serviceStore': 'XBank.ServiceStore\\XBank.ServiceStore.Api',
+    'xbank.thirdParty': 'XBank.ThirdParty\\XBank.ThirdParty.Api',
+    'xbank.validation': 'XBank.Validation.Api',
+    'xbank.gateway': 'XBank.ApiGateway',
+    'XBank.Jobs': 'XBank.Jobs\\XBank.Jobs',
+    'XBank.Reporting': 'XBank.Reporting.csproj',
+    'xbank.mcp': 'XBank.Mcp.Api',
+    'xbank.mock' : 'XBank.Mock.Api'
+]
+
+// Only projects already configured in the Deployment Agent are mapped here.
+// Add another mapping only after that project exists in the Agent's config.yaml.
+def DEPLOY_AGENT_PROJECTS = [
+    'xbank'              : 'xbank',
+    'xbank.oauth'        : 'oauth',
+    'xbank.coffer'       : 'coffer',
+    'xbank.marketing'    : 'marketing',
+    'xbank.serviceStore' : 'servicestore',
+    'xbank.thirdParty'   : 'thirdparty',
+    'xbank.mcp'          : 'mcp',
+    'xbank.mock'         : 'mock'
+]
+
+// Optional comma-separated Jenkins user IDs or external group names.
+// Leave empty to use the job's standard Jenkins permissions. Set this before
+// relying on manual approval for Production, for example: 'deploy-team,release-managers'.
+def CONFIG_REVIEW_APPROVERS = ''
+
+pipeline {
+    agent any
+
+    options {
+        // A paused older build must not deploy after a newer build of this job.
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        choice(name: 'USER_CHOICE', choices: PROJECT_PATHS.keySet() as List, description: '🎯 Pick a project')
+        choice(name: 'ENV_CHOICE', choices: ['production', 'beta', 'sandbox'], description: '🌍 Environment')
+        string(name: 'CUSTOM_BRANCH', defaultValue: '', description: '📛 Custom branch?')
+        choice(name: 'RUNTIME_CHOICE', choices: ['windows', 'linux', 'none'], description: '🧱 Runtime')
+        booleanParam(name: 'BUILD_INTERNAL_APP', defaultValue: true, description: 'Build InternalApp?')
+        booleanParam(name: 'MERGE_CONFIGS', defaultValue: true, description: 'Merge JSONs? (always on for Production)')
+        booleanParam(name: 'RUN_TESTS', defaultValue: true, description: 'Run Tests?')
+        booleanParam(name: 'BUILD_DISASTER_RELEASE', defaultValue: false, description: '🔥 Disaster Release?')
+        booleanParam(name: 'DEPLOY_WITH_AGENT', defaultValue: false, description: '🚀 Deploy the verified ZIP to api-dev through Deployment Agent?')
+    }
+
+    environment {
+        GITLAB_BASE_URL = 'https://gitlab.dotin.ir/digitalbank/'
+        CICD_REPO_URL      = "${GITLAB_BASE_URL}xbank.cicd.git"
+        CICD_BRANCH        = 'config-setup'
+        CICD_REPO_DIR      = 'cicd-repo'
+        PYTHON_PATH        = 'C:/pwsh/python3.10.5/App/Python/python.exe'
+        PYTHONIOENCODING   = 'utf-8'
+        DATE               = new Date().format('yyyy-MM-dd-HH-mm-ss')
+        PWSH_PATH          = 'C:\\pwsh\\pwsh.exe'
+        DEPLOY_AGENT_BASE_URL = 'https://api-dev.google.com/deploy-agent'
+        // Name of the Agent's artifact source that reads the Fanapsoft FTP /deploy folder.
+        DEPLOY_AGENT_SOURCE   = 'release-ftp'
+        DEPLOY_AGENT_WAIT_MINUTES = '60'
+        CONFIG_REPORT_DIR     = 'config-merge-reports'
+        PIPELINE_REVISION     = 'quality-gate-batch-cache-v2'
+        RELEASE_REPORT_DIR    = 'release-artifact-report'
+    }
+
+    stages {
+        stage('Initialize & Versioning') {
+            steps {
+                script {
+                    echo "🧩 Pipeline revision: ${env.PIPELINE_REVISION}"
+                    if (params.CUSTOM_BRANCH.trim()) {
+                        env.BRANCH_NAME = params.CUSTOM_BRANCH
+                        env.ENVIRONMENT_NAME = 'Production'
+                    } else {
+                        switch (params.ENV_CHOICE) {
+                            case 'production': env.BRANCH_NAME = 'Bank'; env.ENVIRONMENT_NAME = 'Production'; break
+                            case 'beta': env.BRANCH_NAME = 'BankBeta'; env.ENVIRONMENT_NAME = 'Staging'; break
+                            case 'sandbox': env.BRANCH_NAME = 'Sandbox'; env.ENVIRONMENT_NAME = 'Staging'; break
+                        }
+                    }
+                    env.ARTIFACT_BRANCH_NAME = env.BRANCH_NAME.replaceAll(/[^A-Za-z0-9._-]/, '_')
+                    if (!env.ARTIFACT_BRANCH_NAME?.trim()) {
+                        error("Branch name '${env.BRANCH_NAME}' cannot be converted to a safe artifact filename.")
+                    }
+
+                    def pathVal = PROJECT_PATHS[params.USER_CHOICE]
+                    env.PROJECT_CSPROJ = pathVal.endsWith('.csproj') ? pathVal : "${pathVal}\\${pathVal.split('\\\\').last()}.csproj"
+                    env.PRIMARY_ASSEMBLY = env.PROJECT_CSPROJ.split('\\\\').last().replaceFirst(/(?i)\.csproj$/, '')
+
+                    def expectedSourceRepo = "${env.GITLAB_BASE_URL}${params.USER_CHOICE}.git"
+                    if (fileExists('.git')) {
+                        def remoteStatus = bat(
+                            returnStatus: true,
+                            script: '@git config --get remote.origin.url > .jenkins-current-remote.txt 2>nul'
+                        )
+                        def currentSourceRepo = remoteStatus == 0 && fileExists('.jenkins-current-remote.txt')
+                            ? readFile('.jenkins-current-remote.txt').trim()
+                            : ''
+                        if (!currentSourceRepo.equalsIgnoreCase(expectedSourceRepo)) {
+                            echo "🧹 Source repository changed; performing one full workspace reset."
+                            cleanWs()
+                        }
+                    }
+                    cleanupGeneratedWorkspace()
+
+                    if (params.DEPLOY_WITH_AGENT) {
+                        if (!DEPLOY_AGENT_PROJECTS.containsKey(params.USER_CHOICE)) {
+                            error("Project '${params.USER_CHOICE}' is not mapped to a Deployment Agent project. Add it to DEPLOY_AGENT_PROJECTS only after configuring it on the Agent.")
+                        }
+                        if (env.ENVIRONMENT_NAME == 'Production') {
+                            error("DEPLOY_WITH_AGENT is blocked for Production because DEPLOY_AGENT_BASE_URL points to api-dev.")
+                        }
+                        env.DEPLOY_AGENT_PROJECT = DEPLOY_AGENT_PROJECTS[params.USER_CHOICE]
+                        echo "🚀 Agent target project: ${env.DEPLOY_AGENT_PROJECT}"
+                    }
+
+                    // Non-Production builds of mapped projects are published as Agent releases:
+                    // ZIP + manifest in /deploy/<agent project>/.
+                    if (DEPLOY_AGENT_PROJECTS.containsKey(params.USER_CHOICE) && env.ENVIRONMENT_NAME != 'Production') {
+                        env.AGENT_PROJECT_NAME = DEPLOY_AGENT_PROJECTS[params.USER_CHOICE]
+                        env.AGENT_RELEASE = 'true'
+                        echo "🗂️ Agent release folder: /deploy/${env.AGENT_PROJECT_NAME}"
+                    } else {
+                        env.AGENT_RELEASE = 'false'
+                    }
+
+                    // The configuration check cannot be skipped for Production.
+                    env.RUN_CONFIG_CHECK = (params.MERGE_CONFIGS || env.ENVIRONMENT_NAME == 'Production') ? 'true' : 'false'
+                    if (!params.MERGE_CONFIGS && env.ENVIRONMENT_NAME == 'Production') {
+                        echo '⚠️ MERGE_CONFIGS is always on for Production; the configuration check will run.'
+                    }
+
+                    try {
+                        def sourceRefspec = "+refs/heads/${env.BRANCH_NAME}:refs/remotes/origin/${env.BRANCH_NAME}"
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: "*/${env.BRANCH_NAME}"]],
+                            extensions: [[
+                                $class: 'CloneOption',
+                                honorRefspec: true,
+                                noTags: false,
+                                reference: '',
+                                shallow: false,
+                                timeout: 20
+                            ]],
+                            userRemoteConfigs: [[
+                                credentialsId: 'Jenkins_PAT',
+                                name: 'origin',
+                                refspec: sourceRefspec,
+                                url: expectedSourceRepo
+                            ]]
+                        ])
+                    } catch (Exception e) {
+                        if (e.getMessage() != null && e.getMessage().contains("Couldn't find any revision")) {
+                            error("CUSTOM GIT ERROR: Branch '${env.BRANCH_NAME}' was not found in repository '${params.USER_CHOICE}'. Please verify the branch exists and is pushed to the remote repository.")
+                        } else {
+                            throw e
+                        }
+                    }
+
+                    writeFile file: 'version_helper.ps1', text: '''
+                        $ErrorActionPreference = "Stop"
+
+                        $exactTag = git tag --points-at HEAD | Select-Object -First 1
+                        $nearestTag = git describe --tags --abbrev=0 2>$null
+                        if ($LASTEXITCODE -ne 0) { $nearestTag = $null }
+
+                        $isExactTag = -not [string]::IsNullOrWhiteSpace($exactTag)
+                        $sourceTag = if ($isExactTag) { $exactTag } elseif (-not [string]::IsNullOrWhiteSpace($nearestTag)) { $nearestTag } else { "1.0.0" }
+
+                        $numericTag = $sourceTag -replace '^[vV]', ''
+                        $match = [regex]::Match($numericTag, '^(\\d+)\\.(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?(?:\\+([0-9A-Za-z][0-9A-Za-z.-]*))?$')
+                        if (-not $match.Success) {
+                            throw "Tag '$sourceTag' is invalid. Use MAJOR.MINOR.PATCH[.REVISION][-PRERELEASE][+METADATA], for example v2.6.1, 2.6.1.0, or 3.13.0.0-beta.1."
+                        }
+
+                        [int]$major = $match.Groups[1].Value
+                        [int]$minor = $match.Groups[2].Value
+                        [int]$patch = $match.Groups[3].Value
+                        [int]$revision = 0
+
+                        if ($isExactTag -and $match.Groups[4].Success) {
+                            $revision = [int]$match.Groups[4].Value
+                        } elseif (-not $isExactTag) {
+                            $revision = [int]$env:BUILD_NUMBER
+                        }
+
+                        foreach ($part in @($major, $minor, $patch, $revision)) {
+                            if ($part -lt 0 -or $part -gt 65535) {
+                                throw "Every FileVersion component must be between 0 and 65535. Calculated value: $part"
+                            }
+                        }
+
+                        $fileVersion = "$major.$minor.$patch.$revision"
+                        $commitShort = (git rev-parse --short=12 HEAD).Trim()
+                        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($commitShort)) {
+                            throw "Could not resolve the Git commit SHA."
+                        }
+
+                        $previousTag = git describe --tags --abbrev=0 "HEAD^" 2>$null
+                        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousTag)) {
+                            $previousTag = $sourceTag
+                        }
+
+                        $preRelease = if ($match.Groups[5].Success) { $match.Groups[5].Value } else { $null }
+                        $tagMetadata = if ($match.Groups[6].Success) { $match.Groups[6].Value } else { $null }
+                        $versionLabel = if ($preRelease) { "$fileVersion-$preRelease" } else { $fileVersion }
+                        $metadataParts = @()
+                        if ($tagMetadata) { $metadataParts += $tagMetadata }
+                        $metadataParts += $commitShort
+                        $informationalVersion = "$versionLabel+$(($metadataParts -join '.'))"
+
+                        Write-Output "FILE_VERSION=$fileVersion"
+						Write-Output "RELEASE_VERSION=$versionLabel"
+                        Write-Output "INFORMATIONAL_VERSION=$informationalVersion"
+                        Write-Output "CURRENT_TAG=$sourceTag"
+                        Write-Output "PREVIOUS_TAG=$previousTag"
+                        Write-Output "GIT_COMMIT_SHORT=$commitShort"
+                        Write-Output "IS_EXACT_TAG=$isExactTag"
+                    '''
+                    def versionExitCode = bat(
+                        returnStatus: true,
+                        script: "@\"${env.PWSH_PATH}\" -NoProfile -File version_helper.ps1 > version_helper_output.txt 2>&1"
+                    )
+                    def vInfo = readFile(file: 'version_helper_output.txt', encoding: 'UTF-8').trim()
+                    echo vInfo
+                    if (versionExitCode != 0) {
+                        error("Version calculation failed with exit code ${versionExitCode}. See version_helper output above.")
+                    }
+
+					env.FILE_VERSION = (vInfo =~ /FILE_VERSION=(.*)/)[0][1].trim()
+					env.RELEASE_VERSION = (vInfo =~ /RELEASE_VERSION=(.*)/)[0][1].trim()
+					env.INFORMATIONAL_VERSION = (vInfo =~ /INFORMATIONAL_VERSION=(.*)/)[0][1].trim()
+                    env.CURRENT_TAG = (vInfo =~ /CURRENT_TAG=(.*)/)[0][1].trim()
+                    env.LAST_STABLE_TAG = (vInfo =~ /PREVIOUS_TAG=(.*)/)[0][1].trim()
+                    env.GIT_COMMIT_SHORT = (vInfo =~ /GIT_COMMIT_SHORT=(.*)/)[0][1].trim()
+                    env.IS_EXACT_TAG = (vInfo =~ /IS_EXACT_TAG=(.*)/)[0][1].trim()
+
+                    echo "📌 FileVersion: ${env.FILE_VERSION}"
+					echo "🏷️ Release Version: ${env.RELEASE_VERSION}"
+                    echo "🏷️ Source Tag: ${env.CURRENT_TAG} (exact HEAD tag: ${env.IS_EXACT_TAG})"
+                    echo "🔎 InformationalVersion: ${env.INFORMATIONAL_VERSION}"
+                    echo "🔨 Primary Assembly: ${env.PRIMARY_ASSEMBLY}.dll"
+                    echo "⏪ Ancestor Tag: ${env.LAST_STABLE_TAG}"
+
+                    dir(env.CICD_REPO_DIR) {
+                        def cicdRefspec = "+refs/heads/${env.CICD_BRANCH}:refs/remotes/origin/${env.CICD_BRANCH}"
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: "*/${env.CICD_BRANCH}"]],
+                            extensions: [[
+                                $class: 'CloneOption',
+                                depth: 1,
+                                honorRefspec: true,
+                                noTags: true,
+                                reference: '',
+                                shallow: true,
+                                timeout: 10
+                            ]],
+                            userRemoteConfigs: [[
+                                credentialsId: 'Jenkins_PAT',
+                                name: 'origin',
+                                refspec: cicdRefspec,
+                                url: env.CICD_REPO_URL
+                            ]]
+                        ])
+                        env.CONFIG_COMMIT = bat(returnStdout: true, script: '@git rev-parse HEAD').trim()
+                    }
+                    echo "🧾 Config repository commit: ${env.CONFIG_COMMIT}"
+                }
+            }
+        }
+
+        stage('Build & Test') {
+            steps {
+                configFileProvider([configFile(fileId: 'a0e9d41b-250f-45b9-810b-00b6f89ec286', targetLocation: 'NuGet.config')]) {
+                    script {
+                        def ridName = (params.RUNTIME_CHOICE == 'windows') ? 'win-x64' : (params.RUNTIME_CHOICE == 'linux' ? 'linux-x64' : '')
+                        def runtimeArg = ridName ? "/p:RuntimeIdentifier=${ridName}" : ""
+                        def selfCont = ridName ? "true" : "false"
+
+                        buildDotnet(env.PROJECT_CSPROJ, "Deployment\\publish", env.FILE_VERSION, selfCont, env.ENVIRONMENT_NAME, runtimeArg)
+
+                        if (params.USER_CHOICE == 'xbank' && params.BUILD_INTERNAL_APP) {
+                            buildDotnet('src\\InternalApp\\XBank.InternalApp.Api\\XBank.InternalApp.Api.csproj', "Deployment\\publish-InternalApp", env.FILE_VERSION, selfCont, env.ENVIRONMENT_NAME, runtimeArg)
+                        }
+
+                        if (params.BUILD_DISASTER_RELEASE) {
+                            echo "🔥 Building Disaster Release..."
+                            buildDotnet(env.PROJECT_CSPROJ, "Deployment-Disaster\\publish", env.FILE_VERSION, "true", "Production", "/p:RuntimeIdentifier=win-x64")
+                        }
+
+                        if (params.RUN_TESTS) {
+                            echo "🧪 Running Unit Tests..."
+                            bat "dotnet test \"${env.PROJECT_CSPROJ}\" -c Release --no-build /clp:ErrorsOnly"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Release Notes & Jira') {
+            steps {
+                script {
+                    withCredentials([string(credentialsId: 'jira-basic-auth', variable: 'JIRA_AUTH')]) {
+                        try {
+                            def relNoteScriptRel = "${env.CICD_REPO_DIR}/scripts/generate-release-notes.py"
+                            def relNoteScriptAbs = "${WORKSPACE}\\${env.CICD_REPO_DIR}\\scripts\\generate-release-notes.py"
+
+                            if (fileExists(relNoteScriptRel)) {
+                                echo "📝 Fetching real data from Jira for Release Notes..."
+                                bat "\"${env.PYTHON_PATH}\" \"${relNoteScriptAbs}\" --last-tag \"${env.LAST_STABLE_TAG}\" --current-tag \"${env.CURRENT_TAG}\" --output ReleaseNotes.html --jira-auth \"%JIRA_AUTH%\""
+                            }
+                        } catch(Exception e) {
+                            echo "⚠️ Failed to generate Release Notes: ${e.message}"
+                        }
+
+                        updateJiraVersion(params.USER_CHOICE, env.FILE_VERSION)
+                    }
+                }
+            }
+        }
+
+        stage('Configuration Check') {
+            when {
+                expression { return env.RUN_CONFIG_CHECK == 'true' }
+            }
+            steps {
+                script {
+                    def summary = runConfigCheck()
+                    def counts = summary.counts
+                    def status = summary.status.toString()
+                    def serverChanges = counts.serverChanges?.toString()
+                    if (!serverChanges || serverChanges == 'null') {
+                        serverChanges = 'n/a (no earlier approved build)'
+                    }
+                    env.CONFIG_CHECK_STATUS = status
+                    env.CONFIG_NEW_FINDINGS = counts['new'].toString()
+
+                    echo "🧭 Config check: ${status} | blocking ${counts.blocking} | new ${counts['new']} | already accepted ${counts.accepted} | rule violations ${counts.ruleViolations} | server changes ${serverChanges}"
+                    echo "📄 Config report: ${env.CONFIG_REVIEW_URL}"
+
+                    if (status == 'FATAL') {
+                        error("Configuration check found ${counts.blocking} blocking problem(s). Open ${env.CONFIG_REVIEW_URL} to see them.")
+                    }
+                    if (status == 'REVIEW') {
+                        if (env.ENVIRONMENT_NAME == 'Production') {
+                            env.CONFIG_APPROVAL_REQUIRED = 'true'
+                        } else {
+                            echo "⚠️ ${counts['new']} new configuration finding(s) for ${env.ENVIRONMENT_NAME}. Approval is only required for Production; the build continues. Review: ${env.CONFIG_REVIEW_URL}"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Configuration Approval') {
+            when {
+                expression { return env.CONFIG_APPROVAL_REQUIRED == 'true' }
+            }
+            options {
+                timeout(time: 45, unit: 'MINUTES')
+            }
+            steps {
+                script {
+                    def reportUrl = env.CONFIG_REVIEW_URL ?: "${env.BUILD_URL}"
+                    def details = readFile(file: "${env.CONFIG_REPORT_DIR}/review.txt", encoding: 'UTF-8').trim()
+                    def inputArguments = [
+                        message: "${env.CONFIG_NEW_FINDINGS} new configuration finding(s) for ${params.USER_CHOICE} (${env.ENVIRONMENT_NAME}).\nOpen the report before deciding:\n${reportUrl}\n\n${details}",
+                        ok: 'Approve configuration',
+                        submitterParameter: 'CONFIG_APPROVED_BY'
+                    ]
+
+                    if (CONFIG_REVIEW_APPROVERS?.trim()) {
+                        inputArguments.submitter = CONFIG_REVIEW_APPROVERS.trim()
+                    } else {
+                        echo '⚠️ CONFIG_REVIEW_APPROVERS is empty; standard Jenkins job permissions control approval.'
+                    }
+
+                    def approvalResponse = input(inputArguments)
+                    def approvedBy = approvalResponse instanceof Map
+                        ? approvalResponse['CONFIG_APPROVED_BY']
+                        : approvalResponse
+                    approvedBy = approvedBy?.toString()?.trim() ?: 'unknown'
+
+                    // The record names exactly what was approved: config commit, final file
+                    // hashes and finding fingerprints (all listed in summary.txt).
+                    def checkRecord = readFile(file: "${env.CONFIG_REPORT_DIR}/summary.txt", encoding: 'UTF-8')
+                    writeFile file: 'config-merge-approval.txt', text: """Configuration Approval
+Approved by: ${approvedBy}
+Approved at UTC: ${new Date().format("yyyy-MM-dd'T'HH:mm:ss'Z'", TimeZone.getTimeZone('UTC'))}
+Report: ${reportUrl}
+
+${checkRecord}""", encoding: 'UTF-8'
+                    archiveArtifacts artifacts: 'config-merge-approval.txt', allowEmptyArchive: false
+                    echo "✅ Configuration approved by ${approvedBy}."
+                }
+            }
+        }
+
+        stage('Packaging & Verification') {
+            steps {
+                script {
+                    // Packaging is intentionally after Release Notes so the ZIP cannot race
+                    // with ReleaseNotes.html generation.
+                    def expectedZipArtifacts = []
+                    processDeployment("Deployment", env.ENVIRONMENT_NAME, env.ENVIRONMENT_NAME.toLowerCase(), "")
+                    expectedZipArtifacts.add("${params.USER_CHOICE}-${env.ARTIFACT_BRANCH_NAME}-${env.DATE}.zip")
+
+                    if (params.BUILD_DISASTER_RELEASE) {
+                        processDeployment("Deployment-Disaster", "Production", "disaster", "-Disaster")
+                        expectedZipArtifacts.add("${params.USER_CHOICE}-${env.ARTIFACT_BRANCH_NAME}-${env.DATE}-Disaster.zip")
+                    }
+
+                    // Verify and archive the exact files produced by this build. This avoids
+                    // a successful FTP upload while Jenkins only exposes report artifacts.
+                    def artifactDetails = []
+                    for (int i = 0; i < expectedZipArtifacts.size(); i++) {
+                        def artifactName = expectedZipArtifacts[i]
+                        if (!fileExists(artifactName)) {
+                            error("Packaging completed, but expected ZIP is missing from the workspace: ${artifactName}")
+                        }
+
+                        def artifactMatches = findFiles(glob: artifactName)
+                        if (artifactMatches.size() != 1) {
+                            error("Expected exactly one ZIP artifact named '${artifactName}', found ${artifactMatches.size()}.")
+                        }
+                        if ((artifactMatches[0].length as long) <= 0L) {
+                            error("Generated ZIP artifact is empty: ${artifactName}")
+                        }
+
+                        def hashOutput = bat(
+                            returnStdout: true,
+                            script: "@\"${env.PWSH_PATH}\" -NoProfile -Command \"(Get-FileHash -Algorithm SHA256 -LiteralPath '${artifactName}').Hash.ToLowerInvariant()\""
+                        ).trim()
+                        def hashMatch = hashOutput =~ /(?i)[0-9a-f]{64}/
+                        if (hashMatch.size() == 0) {
+                            error("Could not calculate SHA256 for ZIP artifact '${artifactName}'. Output: ${hashOutput}")
+                        }
+                        def artifactSha256 = hashMatch[0].toString().toLowerCase()
+                        artifactDetails.add([
+                            name: artifactName,
+                            length: artifactMatches[0].length as long,
+                            sha256: artifactSha256
+                        ])
+                        echo "📦 Jenkins artifact ready: ${artifactName} (${artifactMatches[0].length} bytes, SHA256=${artifactSha256})"
+                    }
+
+                    env.MAIN_ZIP_NAME = artifactDetails[0].name.toString()
+                    env.MAIN_ZIP_SIZE = artifactDetails[0].length.toString()
+                    env.MAIN_ZIP_SHA256 = artifactDetails[0].sha256.toString()
+
+                    def archiveFiles = []
+                    archiveFiles.addAll(expectedZipArtifacts)
+                    if (env.AGENT_RELEASE == 'true') {
+                        env.MAIN_MANIFEST_NAME = writeReleaseManifest(env.AGENT_PROJECT_NAME, artifactDetails[0])
+                        archiveFiles.add(env.MAIN_MANIFEST_NAME)
+                    }
+
+                    env.BUILD_ZIP_ARTIFACTS = expectedZipArtifacts.join(',')
+                    def artifactList = archiveFiles.join(',')
+                    archiveArtifacts artifacts: artifactList, fingerprint: true, allowEmptyArchive: false
+                    echo "✅ Archived ${expectedZipArtifacts.size()} ZIP artifact(s) in Jenkins: ${artifactList}"
+
+                    publishReleaseArtifactReport(artifactDetails)
+                    env.RELEASE_ARTIFACT_URL = "${env.BUILD_URL}Release-Artifact/"
+                    currentBuild.description = "${params.USER_CHOICE} ${env.FILE_VERSION} · ${expectedZipArtifacts.join(', ')}"
+                    echo "📥 Release download page: ${env.RELEASE_ARTIFACT_URL}"
+                }
+            }
+        }
+
+        stage('🚀 Publish to FTP') {
+            steps {
+                script {
+                    echo "📤 Uploading Artifacts to FTP..."
+                    def transfers = []
+                    if (env.AGENT_RELEASE == 'true') {
+                        def releaseDirectory = "/deploy/${env.AGENT_PROJECT_NAME}"
+                        // 1) the main ZIP into the project's release folder
+                        transfers.add([sourceFiles: env.MAIN_ZIP_NAME, removePrefix: '', remoteDirectory: releaseDirectory, flatten: false])
+                        // 2) any other ZIP (Disaster) stays in /deploy as before
+                        def zipNames = env.BUILD_ZIP_ARTIFACTS.split(',')
+                        for (int i = 0; i < zipNames.size(); i++) {
+                            if (zipNames[i] != env.MAIN_ZIP_NAME) {
+                                transfers.add([sourceFiles: zipNames[i], removePrefix: '', remoteDirectory: '/deploy', flatten: false])
+                            }
+                        }
+                        // 3) the manifest last, so a listed manifest always names a complete ZIP
+                        transfers.add([sourceFiles: env.MAIN_MANIFEST_NAME, removePrefix: '', remoteDirectory: releaseDirectory, flatten: false])
+                        echo "🗂️ Release: ${releaseDirectory}/${env.MAIN_ZIP_NAME} (+ .manifest.json)"
+                    } else {
+                        transfers.add([sourceFiles: '*.zip', removePrefix: '', remoteDirectory: '/deploy', flatten: false])
+                    }
+
+                    ftpPublisher(
+                        continueOnError: false,
+                        failOnError: true,
+                        publishers: [[
+                            configName: 'Fanapsoft',
+                            transfers: transfers
+                        ]]
+                    )
+                }
+            }
+        }
+
+        stage('🚀 Deploy with Agent') {
+            when {
+                expression { return params.DEPLOY_WITH_AGENT }
+            }
+            options {
+                // Backstop only; the deploy script stops by itself after DEPLOY_AGENT_WAIT_MINUTES.
+                timeout(time: 90, unit: 'MINUTES')
+            }
+            steps {
+                script {
+                    deployWithAgent(env.DEPLOY_AGENT_PROJECT)
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            archiveArtifacts artifacts: 'ReleaseNotes.html, config-merge-reports/**/*, config-review-state.json, config-merge-approval.txt', allowEmptyArchive: true
+        }
+        always {
+            echo "🏁 Pipeline Finished."
+        }
+    }
+}
+
+def cleanupGeneratedWorkspace() {
+    writeFile file: 'cleanup_generated_workspace.ps1', text: '''
+        $ErrorActionPreference = 'Stop'
+        $generatedDirectories = @(
+            'Deployment',
+            'Deployment-Disaster',
+            'config-merge-reports',
+            'previous-config-state',
+            'release-artifact-report'
+        )
+        foreach ($relativePath in $generatedDirectories) {
+            $target = Join-Path (Get-Location) $relativePath
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Recurse -Force
+            }
+        }
+
+        $generatedFiles = @(
+            '.jenkins-current-remote.txt',
+            'version_helper.ps1',
+            'version_helper_output.txt',
+            'jira_req.ps1',
+            'generate_deploy_agent_totp.py',
+            'deploy_with_agent.ps1',
+            'deploy_agent_v2.ps1',
+            'ReleaseNotes.html',
+            'config-merge-summary.txt',
+            'config-merge-review.txt',
+            'config-merge-approval.txt',
+            'config-gate-request.json',
+            'config-review-state.json',
+            'NuGet.config'
+        )
+        foreach ($relativePath in $generatedFiles) {
+            $target = Join-Path (Get-Location) $relativePath
+            if (Test-Path -LiteralPath $target) {
+                Remove-Item -LiteralPath $target -Force
+            }
+        }
+
+        Get-ChildItem -LiteralPath (Get-Location) -File -Filter '*.zip' -ErrorAction SilentlyContinue |
+            Remove-Item -Force
+        Get-ChildItem -LiteralPath (Get-Location) -File -Filter '*.zip.manifest.json' -ErrorAction SilentlyContinue |
+            Remove-Item -Force
+        Get-ChildItem -LiteralPath (Get-Location) -File -Filter 'dep_*.ps1' -ErrorAction SilentlyContinue |
+            Remove-Item -Force
+        Write-Host '✅ Generated outputs cleaned; Git and MSBuild caches were preserved.'
+    '''
+    bat "\"${env.PWSH_PATH}\" -NoProfile -File cleanup_generated_workspace.ps1"
+}
+
+def buildDotnet(csproj, outPath, version, selfCont, envName, runtime) {
+    bat "\"${env.PWSH_PATH}\" -NoProfile -Command \"\$sw=[System.Diagnostics.Stopwatch]::StartNew(); dotnet publish '${csproj}' -c Release -o '${outPath}' /p:SelfContained=${selfCont} ${runtime} /p:Version='${env.RELEASE_VERSION}' /p:FileVersion='${version}' /p:InformationalVersion='${env.INFORMATIONAL_VERSION}' /p:ContinuousIntegrationBuild=true /p:EnvironmentName='${envName}'; \$exitCode=\$LASTEXITCODE; \$sw.Stop(); Write-Host ('⏱️ dotnet publish timing: ${csproj} = ' + [math]::Round(\$sw.Elapsed.TotalSeconds,1) + 's'); exit \$exitCode\""
+}
+
+def escapeHtml(value) {
+    def escaped = value == null ? '' : value.toString()
+    escaped = escaped.replace('&', '&amp;')
+    escaped = escaped.replace('<', '&lt;')
+    escaped = escaped.replace('>', '&gt;')
+    escaped = escaped.replace('"', '&quot;')
+    escaped = escaped.replace("'", '&#39;')
+    return escaped
+}
+
+def publishReleaseArtifactReport(artifactDetails) {
+    bat "if not exist \"${env.RELEASE_REPORT_DIR}\" mkdir \"${env.RELEASE_REPORT_DIR}\""
+    def cards = []
+    for (int i = 0; i < artifactDetails.size(); i++) {
+        def artifact = artifactDetails[i]
+        cards.add("""
+<article class="artifact-card">
+  <div class="artifact-title">${escapeHtml(artifact.name)}</div>
+  <dl>
+    <dt>Project</dt><dd>${escapeHtml(params.USER_CHOICE)}</dd>
+    <dt>FileVersion</dt><dd>${escapeHtml(env.FILE_VERSION)}</dd>
+    <dt>Source tag</dt><dd>${escapeHtml(env.CURRENT_TAG)}</dd>
+    <dt>Commit</dt><dd>${escapeHtml(env.GIT_COMMIT_SHORT)}</dd>
+    <dt>Size</dt><dd>${artifact.length} bytes</dd>
+    <dt>SHA256</dt><dd><code>${escapeHtml(artifact.sha256)}</code></dd>
+  </dl>
+  <a class="download" href="../artifact/${escapeHtml(artifact.name)}">Download verified ZIP</a>
+</article>""")
+    }
+
+    writeFile file: "${env.RELEASE_REPORT_DIR}/index.html", encoding: 'UTF-8', text: """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Release Artifact</title><link rel="stylesheet" href="release-artifact.css"></head>
+<body><main><p class="eyebrow">Jenkins verified release</p><h1>Release Artifact</h1>
+<p class="subtitle">${escapeHtml(params.USER_CHOICE)} · ${escapeHtml(env.ENVIRONMENT_NAME)} · Build #${escapeHtml(env.BUILD_NUMBER)}</p>
+${cards.join('\n')}
+<p class="hint">The download is served from this build's permanent Jenkins artifact archive.</p>
+</main></body></html>"""
+    writeFile file: "${env.RELEASE_REPORT_DIR}/release-artifact.css", encoding: 'UTF-8', text: '''
+body{margin:0;background:#f3f6fa;color:#172033;font:15px/1.55 "Segoe UI",Arial,sans-serif}main{max-width:920px;margin:42px auto;padding:0 20px}.eyebrow{text-transform:uppercase;letter-spacing:.12em;color:#526075;font-size:12px;margin:0}h1{font-size:34px;margin:3px 0}.subtitle{color:#617086;margin:0 0 24px}.artifact-card{background:#fff;border:1px solid #dce3ed;border-left:6px solid #2463eb;border-radius:10px;padding:22px;box-shadow:0 8px 24px #17203314;margin:18px 0}.artifact-title{font-size:20px;font-weight:700;word-break:break-all;margin-bottom:16px}dl{display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px 14px;margin:0 0 22px}dt{font-weight:700;color:#526075}dd{margin:0;word-break:break-all}code{font:13px Consolas,"Courier New",monospace}.download{display:inline-block;padding:11px 17px;border-radius:7px;background:#1769e0;color:#fff;text-decoration:none;font-weight:700}.download:hover{background:#0d56bd}.hint{color:#617086;font-size:13px;margin-top:22px}@media(max-width:640px){dl{grid-template-columns:1fr;gap:2px}.artifact-card{padding:17px}}
+    '''.trim()
+    publishHTML(target: [
+        allowMissing: false,
+        alwaysLinkToLastBuild: false,
+        keepAll: true,
+        reportDir: env.RELEASE_REPORT_DIR,
+        reportFiles: 'index.html',
+        reportName: 'Release-Artifact',
+        reportTitles: 'Verified ZIP Download'
+    ])
+}
+
+def updateJiraVersion(proj, version) {
+    def projectTitle = proj.toLowerCase().replace("xbank.", "").capitalize()
+    withCredentials([string(credentialsId: 'jira-basic-auth', variable: 'JIRA_AUTH')]) {
+        writeFile file: 'jira_req.ps1', text: """
+            \$p=[System.Globalization.PersianCalendar]::new(); \$d=Get-Date; \$y=\$p.GetYear(\$d); \$m=\$p.GetMonth(\$d)
+            \$s = if(\$m -in 1..3){1} elseif(\$m -in 4..6){2} elseif(\$m -in 7..9){3} else{4}
+            \$fixVer = "\$y.\$s.Wepod_${projectTitle}-${version}.PAS"
+            try {
+                \$body = @{ project="WEPODDEP"; name=\$fixVer; description="Build" } | ConvertTo-Json
+                Invoke-RestMethod -Uri 'https://jira.dotin.ir/rest/api/2/version' -Method Post -Headers @{Authorization='Basic '+\$env:JIRA_AUTH; 'Content-Type'='application/json'} -Body \$body -ErrorAction Stop
+            } catch {
+                if (\$_.Exception.Message -like "*already exists*" -or \$_.ErrorDetails.Message -like "*already exists*") { Write-Host "✅ Jira Version Exists." }
+                else { throw \$_ }
+            }
+        """
+        bat "\"${env.PWSH_PATH}\" -NoProfile -File jira_req.ps1"
+    }
+}
+
+// Writes <zip>.manifest.json beside the ZIP (Deployment Agent manifest, schemaVersion 1).
+// The Agent rejects unknown fields, so only documented fields are written.
+def writeReleaseManifest(agentProject, artifact) {
+    def zipName = artifact.name.toString()
+    def manifestName = "${zipName}.manifest.json".toString()
+
+    def source = [
+        commit: env.GIT_COMMIT_SHORT.toString(),
+        branch: env.BRANCH_NAME.toString()
+    ]
+    if (env.IS_EXACT_TAG?.equalsIgnoreCase('true')) {
+        source.tag = env.CURRENT_TAG.toString()
+    }
+
+    def createdBy = "jenkins ${env.JOB_NAME} #${env.BUILD_NUMBER}".toString()
+    if (createdBy.length() > 200) {
+        createdBy = createdBy.substring(0, 200)
+    }
+
+    def manifest = [
+        schemaVersion: 1,
+        project: agentProject.toString(),
+        version: env.RELEASE_VERSION.toString(),
+        artifact: [
+            key: "${agentProject}/${zipName}".toString(),
+            sizeBytes: artifact.length as long,
+            sha256: artifact.sha256.toString()
+        ],
+        createdAt: new Date().format("yyyy-MM-dd'T'HH:mm:ss'+00:00'", TimeZone.getTimeZone('UTC')),
+        createdBy: createdBy,
+        source: source,
+        notes: "Jenkins build ${env.BUILD_URL ?: env.BUILD_TAG}".toString()
+    ]
+    writeJSON file: manifestName, json: manifest, pretty: 2
+    echo "🧾 Release manifest written: ${manifestName} (version ${env.RELEASE_VERSION})"
+    return manifestName
+}
+
+// Deployment Agent v2: submit a durable job for the release already on the FTP,
+// approve it when the Agent asks, and follow it to the end. The Agent downloads
+// the ZIP from its 'release-ftp' source and verifies size and SHA-256 itself.
+def deployWithAgent(agentProject) {
+    if (env.AGENT_RELEASE != 'true' || !env.MAIN_ZIP_NAME?.trim()) {
+        error("No Agent release was published by this build, so there is nothing to deploy.")
+    }
+
+    // One key per Jenkins build: a retried request never creates a second job.
+    def idempotencyKey = "jenkins-${env.JOB_NAME}-${env.BUILD_NUMBER}".toString().replaceAll(/[^A-Za-z0-9._:-]/, '-')
+    if (idempotencyKey.length() > 160) {
+        idempotencyKey = idempotencyKey.substring(idempotencyKey.length() - 160)
+    }
+
+    // Create this Jenkins credential as Secret Text:
+    //   ID: deploy-agent-totp-secret
+    //   Value: the Base32 TOTP secret used by the Deployment Agent
+    withCredentials([string(credentialsId: 'deploy-agent-totp-secret', variable: 'DEPLOY_AGENT_TOTP_SECRET')]) {
+        writeFile file: 'generate_deploy_agent_totp.py', text: '''
+import base64
+import hashlib
+import hmac
+import os
+import struct
+import time
+
+secret = os.environ["DEPLOY_AGENT_TOTP_SECRET"].strip().replace(" ", "").upper()
+if not secret:
+    raise SystemExit("DEPLOY_AGENT_TOTP_SECRET is empty")
+secret += "=" * ((8 - len(secret) % 8) % 8)
+key = base64.b32decode(secret, casefold=True)
+counter = int(time.time()) // 30
+digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+offset = digest[-1] & 0x0F
+value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+print(f"{value % 1000000:06d}")
+'''
+
+        // Values are passed as environment variables, so nothing needs escaping
+        // inside the PowerShell script below.
+        writeFile file: 'deploy_agent_v2.ps1', text: '''
+$ErrorActionPreference = 'Stop'
+$base = $env:DA_BASE_URL.TrimEnd('/')
+$expectedVersion = $env:DA_VERSION
+$pollSeconds = 10
+$maxConsecutiveFailures = 6
+$retryStatuses = @(502, 503, 504)
+$failedStates = @('FAILED', 'ROLLED_BACK', 'CANCELLED', 'INTERRUPTED')
+
+function Get-TotpCode {
+    $code = (& $env:DA_PYTHON .\\generate_deploy_agent_totp.py | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $code -notmatch '^\\d{6}$') {
+        throw 'Could not generate a valid Deployment Agent TOTP code.'
+    }
+    return $code
+}
+
+# Returns @{ Status; Body }. Throws only when no HTTP answer arrived (network error).
+function Invoke-Agent([string]$Method, [string]$Path, $Body = $null) {
+    $request = @{
+        Uri                = "$base$Path"
+        Method             = $Method
+        Headers            = @{ 'X-TOTP-Code' = (Get-TotpCode) }
+        TimeoutSec         = 60
+        SkipHttpErrorCheck = $true
+        StatusCodeVariable = 'httpStatus'
+    }
+    if ($null -ne $Body) {
+        $request.Body = ($Body | ConvertTo-Json -Depth 6 -Compress)
+        $request.ContentType = 'application/json'
+    }
+    $response = Invoke-RestMethod @request
+    return [pscustomobject]@{ Status = [int]$httpStatus; Body = $response }
+}
+
+function Format-Detail($Body) {
+    if ($null -eq $Body) { return '<empty>' }
+    if ($Body.PSObject.Properties.Name -contains 'detail') { $Body = $Body.detail }
+    if ($Body -is [string]) { return $Body }
+    return ($Body | ConvertTo-Json -Depth 6 -Compress)
+}
+
+# 1) Submit the job. The idempotency key makes every retry safe.
+$jobRequest = [ordered]@{
+    project         = $env:DA_PROJECT
+    artifact        = [ordered]@{
+        source    = $env:DA_SOURCE
+        key       = $env:DA_KEY
+        sizeBytes = [long]$env:DA_SIZE
+        sha256    = $env:DA_SHA256
+    }
+    expectedVersion = $expectedVersion
+    idempotencyKey  = $env:DA_IDEMPOTENCY_KEY
+}
+Write-Host "Deployment Agent: $base"
+Write-Host "Submitting job: project=$($env:DA_PROJECT) version=$expectedVersion artifact=$($env:DA_SOURCE):$($env:DA_KEY)"
+
+$created = $null
+for ($attempt = 1; $attempt -le 5; $attempt++) {
+    try {
+        $created = Invoke-Agent 'POST' '/api/v2/deployments' $jobRequest
+        if ($retryStatuses -notcontains $created.Status) { break }
+        Write-Host "Agent answered HTTP $($created.Status); retrying ($attempt/5)..."
+    } catch {
+        if ($attempt -eq 5) { throw }
+        Write-Host "Agent not reachable ($($_.Exception.Message)); retrying ($attempt/5)..."
+    }
+    Start-Sleep -Seconds ([math]::Pow(2, $attempt))
+}
+
+if ($created.Status -eq 409) {
+    $detail = $created.Body.detail
+    if ($detail.code -eq 'ACTIVE_PROJECT_JOB_EXISTS') {
+        throw "Project '$($env:DA_PROJECT)' already has a running job: $($detail.activeJobId). Wait for it or cancel it, then rebuild."
+    }
+    throw "Agent refused the job (409): $(Format-Detail $created.Body)"
+}
+if ($created.Status -eq 401) {
+    throw 'Agent rejected the TOTP code (401). Check the deploy-agent-totp-secret credential and the Jenkins agent clock.'
+}
+if ($created.Status -eq 403) {
+    throw 'Agent refused this Jenkins host (403). Add its IP to the Agent allowed list.'
+}
+if ($created.Status -ne 202 -and $created.Status -ne 200) {
+    throw "Agent rejected the job (HTTP $($created.Status)): $(Format-Detail $created.Body)"
+}
+
+$jobId = $created.Body.jobId
+$replay = if ($created.Body.idempotentReplay) { ' (existing job for this build)' } else { '' }
+Write-Host "Job $jobId accepted$replay"
+
+# 2) Follow the job, approving it when the Agent waits for approval.
+$deadline = (Get-Date).AddMinutes([int]$env:DA_WAIT_MINUTES)
+$failures = 0
+$lastLine = ''
+$approvalSent = $false
+
+while ($true) {
+    if ((Get-Date) -gt $deadline) {
+        throw "Stopped waiting after $($env:DA_WAIT_MINUTES) minutes. Job $jobId is still on the Agent; follow it with: deployctl job watch $jobId"
+    }
+
+    $poll = $null
+    try {
+        $poll = Invoke-Agent 'GET' "/api/v2/deployments/$jobId"
+    } catch {
+        $poll = [pscustomobject]@{ Status = 0; Body = $_.Exception.Message }
+    }
+    if ($poll.Status -eq 0 -or $retryStatuses -contains $poll.Status) {
+        $failures++
+        if ($failures -ge $maxConsecutiveFailures) {
+            throw "Lost contact with the Agent ($failures failed polls). Job $jobId may still be running; follow it with: deployctl job watch $jobId"
+        }
+        Write-Host "Poll failed (HTTP $($poll.Status)); retrying..."
+        Start-Sleep -Seconds $pollSeconds
+        continue
+    }
+    if ($poll.Status -ne 200) {
+        throw "Could not read job $jobId (HTTP $($poll.Status)): $(Format-Detail $poll.Body)"
+    }
+    $failures = 0
+    $job = $poll.Body
+
+    $line = "$($job.state) | $($job.stage) | $($job.progress.overallPercent)% | $($job.message)"
+    if ($line -ne $lastLine) {
+        Write-Host "  $line"
+        $lastLine = $line
+    }
+
+    if ($job.state -eq 'READY' -and $job.requiresApproval -and -not $job.approvedBy -and -not $approvalSent) {
+        if ($job.detectedVersion -and $job.detectedVersion -ne $expectedVersion) {
+            throw "Not approving job ${jobId}: ZIP version is '$($job.detectedVersion)', expected '$expectedVersion'."
+        }
+        $approval = Invoke-Agent 'POST' "/api/v2/deployments/$jobId/approve"
+        if ($approval.Status -eq 202 -or $approval.Status -eq 200) {
+            $approvalSent = $true
+            Write-Host "Approved job $jobId (version $($job.detectedVersion))"
+        } elseif ($approval.Status -eq 409) {
+            Write-Host "Approval not accepted in the current state; continuing to watch."
+        } else {
+            throw "Approval failed (HTTP $($approval.Status)): $(Format-Detail $approval.Body)"
+        }
+    }
+
+    if ($job.state -eq 'SUCCEEDED') {
+        if ($job.resultVersion -ne $expectedVersion) {
+            throw "Job $jobId succeeded but the Agent reports version '$($job.resultVersion)', expected '$expectedVersion'."
+        }
+        Write-Host "Deployment succeeded: project=$($env:DA_PROJECT) version=$($job.resultVersion) job=$jobId"
+        exit 0
+    }
+    if ($failedStates -contains $job.state) {
+        $reason = if ($job.error) { "$($job.error.code): $($job.error.message)" } else { $job.message }
+        if ($job.state -eq 'ROLLED_BACK') {
+            throw "Deployment failed and the previous release was restored (job $jobId). $reason"
+        }
+        throw "Deployment ended in $($job.state) (job $jobId). $reason"
+    }
+
+    Start-Sleep -Seconds $pollSeconds
+}
+'''
+
+        withEnv([
+            "DA_BASE_URL=${env.DEPLOY_AGENT_BASE_URL}",
+            "DA_SOURCE=${env.DEPLOY_AGENT_SOURCE}",
+            "DA_PROJECT=${agentProject}",
+            "DA_KEY=${agentProject}/${env.MAIN_ZIP_NAME}",
+            "DA_SIZE=${env.MAIN_ZIP_SIZE}",
+            "DA_SHA256=${env.MAIN_ZIP_SHA256}",
+            "DA_VERSION=${env.RELEASE_VERSION}",
+            "DA_IDEMPOTENCY_KEY=${idempotencyKey}",
+            "DA_WAIT_MINUTES=${env.DEPLOY_AGENT_WAIT_MINUTES}",
+            "DA_PYTHON=${env.PYTHON_PATH}"
+        ]) {
+            echo "🚀 Deploying ${env.RELEASE_VERSION} to Agent project '${agentProject}' (job key ${idempotencyKey})..."
+            bat "\"${env.PWSH_PATH}\" -NoProfile -File deploy_agent_v2.ps1"
+        }
+    }
+}
+
+// Runs the whole configuration check in one Python call (merge-json.py --gate):
+// matches environment files to build files by relative path, merges them,
+// compares with the last approved build, applies the rules files and writes
+// the Config-Review report. Returns the parsed gate-summary.json.
+def runConfigCheck() {
+    def configsRoot = "${WORKSPACE}\\${env.CICD_REPO_DIR}\\configs"
+    def projectFolder = params.USER_CHOICE.toLowerCase()
+    def environmentFolder = env.ENVIRONMENT_NAME.toLowerCase()
+    def targets = [[
+        label: 'Deployment',
+        publishDir: "${WORKSPACE}\\Deployment\\publish".toString(),
+        configDir: "${configsRoot}\\${projectFolder}\\${environmentFolder}".toString(),
+        configFolder: environmentFolder
+    ]]
+    if (params.BUILD_DISASTER_RELEASE) {
+        targets.add([
+            label: 'Deployment-Disaster',
+            publishDir: "${WORKSPACE}\\Deployment-Disaster\\publish".toString(),
+            configDir: "${configsRoot}\\${projectFolder}\\disaster".toString(),
+            configFolder: 'disaster'
+        ])
+    }
+
+    def stateFile = 'config-review-state.json'
+    writeJSON file: 'config-gate-request.json', pretty: 2, json: [
+        schemaVersion: 1,
+        project: params.USER_CHOICE.toString(),
+        environment: env.ENVIRONMENT_NAME.toString(),
+        build: env.BUILD_TAG.toString(),
+        buildUrl: (env.BUILD_URL ?: '').toString(),
+        configCommit: (env.CONFIG_COMMIT ?: '').toString(),
+        targets: targets,
+        rulesFiles: [
+            "${configsRoot}\\config-rules.json".toString(),
+            "${configsRoot}\\${projectFolder}\\config-rules.json".toString()
+        ],
+        reportDir: "${WORKSPACE}\\${env.CONFIG_REPORT_DIR}".toString(),
+        previousState: fetchPreviousConfigState(),
+        stateOut: "${WORKSPACE}\\${stateFile}".toString()
+    ]
+
+    def gateCommand = "\"${env.PYTHON_PATH}\" \"${WORKSPACE}\\${env.CICD_REPO_DIR}\\scripts\\merge-json.py\" --gate \"${WORKSPACE}\\config-gate-request.json\""
+    def gateStatus
+    // Optional Secret Text credential. With it, a changed secret shows as "changed"
+    // in the report (never its value). Without it, secrets are hidden and not compared.
+    if (hasSecretTextCredential('config-review-secret-key')) {
+        withCredentials([string(credentialsId: 'config-review-secret-key', variable: 'CONFIG_REVIEW_SECRET_KEY')]) {
+            gateStatus = bat(returnStatus: true, script: gateCommand)
+        }
+    } else {
+        echo 'ℹ️ Optional credential config-review-secret-key not found: secret values are hidden and not compared between builds.'
+        gateStatus = bat(returnStatus: true, script: gateCommand)
+    }
+    if (gateStatus != 0) {
+        error("The configuration check tool failed (exit code ${gateStatus}). See the output above.")
+    }
+
+    def summary = readJSON file: "${env.CONFIG_REPORT_DIR}/gate-summary.json"
+    // The state file is what the next build of this project/environment compares with.
+    archiveArtifacts artifacts: "${env.CONFIG_REPORT_DIR}/**/*, ${stateFile}", allowEmptyArchive: false
+    publishHTML(target: [
+        allowMissing: false,
+        alwaysLinkToLastBuild: false,
+        keepAll: true,
+        reportDir: env.CONFIG_REPORT_DIR,
+        reportFiles: 'index.html',
+        reportName: 'Config-Review',
+        reportTitles: 'Configuration check'
+    ])
+    env.CONFIG_REVIEW_URL = "${env.BUILD_URL}Config-Review/"
+    return summary
+}
+
+// Copies config-review-state.json from the last successful build of the same
+// project and environment (Copy Artifact plugin). Returns its path, or '' when
+// there is none, in which case every finding is shown as new.
+def fetchPreviousConfigState() {
+    def target = 'previous-config-state'
+    bat "@if exist \"${target}\" rmdir /s /q \"${target}\""
+    try {
+        copyArtifacts(
+            projectName: env.JOB_NAME,
+            selector: lastSuccessful(),
+            filter: 'config-review-state.json',
+            target: target,
+            optional: true,
+            fingerprintArtifacts: false,
+            parameters: "USER_CHOICE=${params.USER_CHOICE},ENV_CHOICE=${params.ENV_CHOICE}"
+        )
+    } catch (NoSuchMethodError missingPlugin) {
+        echo 'ℹ️ The Copy Artifact plugin is not installed, so earlier approvals are not remembered: every finding is shown as new.'
+        return ''
+    } catch (Exception copyError) {
+        echo "ℹ️ Could not load the last approved configuration state (${copyError.message}). Every finding is shown as new."
+        return ''
+    }
+    if (!fileExists("${target}/config-review-state.json")) {
+        echo 'ℹ️ No earlier successful build of this project and environment: every finding is shown as new.'
+        return ''
+    }
+    return "${WORKSPACE}\\${target}\\config-review-state.json".toString()
+}
+
+def hasSecretTextCredential(credentialId) {
+    try {
+        withCredentials([string(credentialsId: credentialId, variable: 'CREDENTIAL_PROBE')]) {
+        }
+        return true
+    } catch (Exception ignored) {
+        return false
+    }
+}
+
+def processDeployment(baseDir, envName, configFolder, zipSuffix) {
+    def targetPath = "${baseDir}\\publish"
+
+    script {
+        writeFile file: "dep_${baseDir}.ps1", text: """
+            \$ErrorActionPreference = 'Stop'
+
+            if ('${envName}' -eq 'Production') {
+                Write-Host "🧹 Cleaning up non-production configs..."
+                Get-ChildItem -Path '${targetPath}' -Recurse -Include '*.staging.json','*.development.json' -ErrorAction SilentlyContinue | Remove-Item -Force
+            }
+
+            if (Test-Path .\\migrations) {
+                Copy-Item -Path .\\migrations -Destination .\\${baseDir}\\migrations -Recurse -Force
+            }
+
+            # Keep version.txt for existing consumers.
+            '${env.FILE_VERSION}' | Out-File -FilePath .\\${targetPath}\\version.txt -Encoding ascii
+
+            # The Deployment Agent reads version.json from the archive root.
+            # It remains optional for old backups, but is mandatory for every new artifact.
+            \$versionManifest = [ordered]@{
+                version              = '${env.FILE_VERSION}'
+                informationalVersion = '${env.INFORMATIONAL_VERSION}'
+                project              = '${params.USER_CHOICE}'
+                environment          = '${envName}'
+                branch               = '${env.BRANCH_NAME}'
+                commit               = '${env.GIT_COMMIT_SHORT}'
+                configCommit         = '${env.CONFIG_COMMIT ?: ''}'
+                buildNumber          = '${env.BUILD_NUMBER}'
+                builtAtUtc           = (Get-Date).ToUniversalTime().ToString('o')
+            }
+            \$versionManifest | ConvertTo-Json -Depth 3 | Set-Content -Path .\\${baseDir}\\version.json -Encoding utf8
+
+            if (Test-Path .\\ReleaseNotes.html) {
+                Copy-Item -Path .\\ReleaseNotes.html -Destination .\\${targetPath}\\ReleaseNotes.html -Force
+            }
+
+            # Fail the build if the primary assembly does not contain the expected FileVersion.
+            \$primaryDll = Join-Path '${targetPath}' '${env.PRIMARY_ASSEMBLY}.dll'
+            if (-not (Test-Path \$primaryDll)) {
+                throw "Primary assembly was not found: \$primaryDll"
+            }
+            \$actualFileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path \$primaryDll)).FileVersion
+            if (\$actualFileVersion -ne '${env.FILE_VERSION}') {
+                throw "FileVersion verification failed for \$primaryDll. Expected '${env.FILE_VERSION}', found '\$actualFileVersion'."
+            }
+
+            \$zipPath = '${params.USER_CHOICE}-${env.ARTIFACT_BRANCH_NAME}-${env.DATE}${zipSuffix}.zip'
+            Write-Host "📦 Creating Zip: \$zipPath"
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            \$sourceDirectory = (Resolve-Path '.\\${baseDir}').Path
+            \$zipFullPath = Join-Path (Get-Location) \$zipPath
+            if (Test-Path -LiteralPath \$zipFullPath) {
+                Remove-Item -LiteralPath \$zipFullPath -Force
+            }
+            [System.IO.Compression.ZipFile]::CreateFromDirectory(
+                \$sourceDirectory,
+                \$zipFullPath,
+                [System.IO.Compression.CompressionLevel]::Optimal,
+                \$false
+            )
+
+            # Verify the final ZIP, not only the staging directory. FTP is skipped if this fails.
+            \$archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path \$zipPath))
+            try {
+                \$manifestEntry = \$archive.Entries | Where-Object { \$_.FullName -ieq 'version.json' } | Select-Object -First 1
+                if (\$null -eq \$manifestEntry) {
+                    throw "The final ZIP does not contain version.json at its root."
+                }
+                \$reader = [System.IO.StreamReader]::new(\$manifestEntry.Open())
+                try {
+                    \$zippedManifest = \$reader.ReadToEnd() | ConvertFrom-Json
+                } finally {
+                    \$reader.Dispose()
+                }
+                if (\$zippedManifest.version -ne '${env.FILE_VERSION}') {
+                    throw "ZIP manifest version mismatch. Expected '${env.FILE_VERSION}', found '\$(\$zippedManifest.version)'."
+                }
+            } finally {
+                \$archive.Dispose()
+            }
+
+            Write-Host "✅ Artifact verified: FileVersion=${env.FILE_VERSION}, version.json=${env.FILE_VERSION}"
+        """
+
+        bat "\"${env.PWSH_PATH}\" -NoProfile -File dep_${baseDir}.ps1"
+    }
+}

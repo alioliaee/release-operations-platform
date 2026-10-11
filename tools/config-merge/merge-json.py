@@ -4,6 +4,8 @@ import sys
 import io
 import copy
 import os
+import re
+import hmac
 import hashlib
 import html
 import contextlib
@@ -27,6 +29,19 @@ SENSITIVE_PATH_MARKERS = [
     'password', 'secret', 'token', 'apikey', 'api_key', 'authorization',
     'connectionstring', 'privatekey', 'totp'
 ]
+
+REDACTED = '[REDACTED]'
+
+# Optional key for comparing secret values between builds without revealing
+# them. When set (environment variable CONFIG_REVIEW_SECRET_KEY), a secret is
+# shown as "[REDACTED <12 hex HMAC>]", so a changed secret is visible as changed.
+_SECRET_KEY = None
+
+# Credentials embedded in otherwise ordinary strings.
+_URL_USERINFO = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s:]+):([^/@\s]+)@')
+_INLINE_SECRET = re.compile(
+    r'(?i)\b(password|pwd|secret|token|api[-_]?key|access[-_]?key|client[-_]?secret)(\s*=\s*)([^;]*)'
+)
 
 SEVERITY_RANK = {'SAFE': 0, 'REVIEW': 1, 'FATAL': 2}
 QUALITY_GATE_EXIT_CODES = {'SAFE': 0, 'REVIEW': 2, 'FATAL': 1}
@@ -97,22 +112,72 @@ def find_key_case_insensitive(mapping, expected_key):
     return None
 
 
+def join_path(path, key):
+    return f"{path}.{key}" if path and path != '$' else str(key)
+
+
 def is_sensitive_path(path):
-    normalized = path.replace('[', '.').replace(']', '').lower()
+    # Only key names count; list positions and job names in brackets do not.
+    normalized = re.sub(r'\[[^\]]*\]', '.', path or '').lower()
     return any(marker in normalized for marker in SENSITIVE_PATH_MARKERS)
+
+
+def secret_marker(value):
+    """Replaces a secret. Empty values stay visible; they reveal nothing."""
+    if value is None or value == '':
+        return value
+    if not _SECRET_KEY:
+        return REDACTED
+    material = json.dumps(value, ensure_ascii=False, sort_keys=True).encode('utf-8')
+    tag = hmac.new(_SECRET_KEY, material, hashlib.sha256).hexdigest()[:12]
+    return f"{REDACTED[:-1]} {tag}]"
+
+
+def redact_text(text):
+    text = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{m.group(2)}:{REDACTED}@", text)
+    return _INLINE_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+
+
+def redact_value(path, value):
+    """Returns a copy of value with every secret replaced, at any depth."""
+    if is_sensitive_path(path):
+        return secret_marker(value)
+    if isinstance(value, dict):
+        return {key: redact_value(join_path(path, key), child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [redact_value(f"{path}[{index}]", child) for index, child in enumerate(value)]
+    if isinstance(value, str):
+        return redact_text(value)
+    return value
 
 
 def value_for_output(path, value):
     """Returns a report/log-safe representation with bounded output size."""
-    if is_sensitive_path(path):
-        return '[REDACTED]'
+    safe_value = redact_value(path, value)
+    if isinstance(safe_value, str) and safe_value.startswith(REDACTED[:-1]) and is_sensitive_path(path):
+        return safe_value
     try:
-        rendered = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        rendered = json.dumps(safe_value, ensure_ascii=False, sort_keys=True)
     except Exception:
-        rendered = str(value)
+        rendered = redact_text(str(safe_value))
     if len(rendered) > 1000:
         rendered = rendered[:997] + '...'
     return rendered
+
+
+def shape_for_output(value):
+    """Describes a value without showing it (used for environment-only keys)."""
+    if isinstance(value, dict):
+        names = ', '.join(sorted(value.keys(), key=str.lower))
+        return f"<object with keys: {names}>" if names else '<empty object>'
+    if isinstance(value, list):
+        return f"<array with {len(value)} item(s)>"
+    return f"<{json_type(value)} value hidden>"
+
+
+def canonical(value):
+    """Type-aware equality: 1, 1.0, true and "1" are all different values."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 def json_type(value):
@@ -131,16 +196,22 @@ def json_type(value):
     return type(value).__name__
 
 
-def add_event(events, severity, code, path, message, base_value=None, override_value=None):
+_NOT_GIVEN = object()
+
+
+def add_event(events, severity, code, path, message, base_value=_NOT_GIVEN, override_value=_NOT_GIVEN,
+              override_display=None):
     event = {
         'severity': severity,
         'code': code,
         'path': path or '$',
         'message': message,
     }
-    if base_value is not None:
+    if base_value is not _NOT_GIVEN:
         event['base'] = value_for_output(path, base_value)
-    if override_value is not None:
+    if override_display is not None:
+        event['override'] = override_display
+    elif override_value is not _NOT_GIVEN:
         event['override'] = value_for_output(path, override_value)
     events.append(event)
 
@@ -308,7 +379,7 @@ def analyze_startup_jobs(base_value, override_value, path, events):
             destination_path = f"{base_job_path}.{base_field or override_field}"
             base_field_value = base_job.get(base_field) if base_field is not None else None
             override_field_value = override_job[override_field]
-            if base_field is None or base_field_value != override_field_value:
+            if base_field is None or canonical(base_field_value) != canonical(override_field_value):
                 add_event(
                     events, 'SAFE', 'STARTUP_JOB_RUNTIME_VALUE', destination_path,
                     f"Job '{name}' operational value will be taken from Override.",
@@ -321,12 +392,16 @@ def analyze_startup_jobs(base_value, override_value, path, events):
         }
         base_fields = {key.lower(): key for key in base_job.keys()}
         for field_lower, override_actual in ignored_override_fields.items():
-            if field_lower not in base_fields or base_job[base_fields[field_lower]] != override_job[override_actual]:
+            if (
+                field_lower not in base_fields
+                or canonical(base_job[base_fields[field_lower]]) != canonical(override_job[override_actual])
+            ):
                 add_event(
                     events, 'REVIEW', 'IGNORED_STARTUP_JOB_FIELD',
                     f"{override_job_path}.{override_actual}",
                     f"Override field '{override_actual}' for job '{name}' is not an operational field and will be ignored.",
-                    base_job.get(base_fields.get(field_lower)), override_job[override_actual]
+                    base_job.get(base_fields.get(field_lower)) if field_lower in base_fields else _NOT_GIVEN,
+                    override_display=shape_for_output(override_job[override_actual])
                 )
 
     for name_lower, (name, _, override_job_path) in override_map.items():
@@ -361,7 +436,19 @@ def analyze_config_changes(base, override, events, path='', is_root=True, in_ser
 
         base_type = json_type(base_value)
         override_type = json_type(override_value)
-        if base_type != override_type:
+        if base_value is None and override_value is not None:
+            add_event(
+                events, 'SAFE', 'VALUE_SET', current_path,
+                'The new build leaves this value empty (null); the environment value will be used.',
+                base_value, override_value
+            )
+        elif override_value is None and base_value is not None:
+            add_event(
+                events, 'REVIEW', 'VALUE_CLEARED', current_path,
+                'The environment sets this value to null; the final value will be null.',
+                base_value, override_value
+            )
+        elif base_type != override_type:
             add_event(
                 events, 'FATAL', 'TYPE_CHANGED', current_path,
                 f"Type changed from {base_type} in Base to {override_type} in Override.",
@@ -374,13 +461,13 @@ def analyze_config_changes(base, override, events, path='', is_root=True, in_ser
                 is_root=False, in_serilog=child_in_serilog
             )
         elif isinstance(base_value, list):
-            if base_value != override_value:
+            if canonical(base_value) != canonical(override_value):
                 add_event(
                     events, 'REVIEW', 'ARRAY_REPLACED', current_path,
                     'Array differs and will be replaced completely by Override.',
                     base_value, override_value
                 )
-        elif base_value != override_value:
+        elif canonical(base_value) != canonical(override_value):
             add_event(
                 events, 'SAFE', 'SCALAR_UPDATED', current_path,
                 'Shared scalar value will be taken from Override.',
@@ -407,7 +494,7 @@ def analyze_config_changes(base, override, events, path='', is_root=True, in_ser
             add_event(
                 events, 'REVIEW', 'IGNORED_OVERRIDE_KEY', current_path,
                 'Override-only key is outside an allowed exception and will be ignored.',
-                override_value=override[override_key]
+                override_display=shape_for_output(override[override_key])
             )
 
 
@@ -675,7 +762,7 @@ def merge_startup_jobs(base_value, override_value, path):
         name_key = find_key_case_insensitive(override_job, 'name')
         if name_key is None or not isinstance(override_job[name_key], str):
             continue
-        override_jobs_by_name[override_job[name_key].lower()] = override_job
+        override_jobs_by_name[override_job[name_key].strip().lower()] = override_job
 
     updated_fields = 0
     matched_jobs = 0
@@ -689,7 +776,7 @@ def merge_startup_jobs(base_value, override_value, path):
             continue
 
         job_name = base_job[base_name_key]
-        override_job = override_jobs_by_name.get(job_name.lower())
+        override_job = override_jobs_by_name.get(job_name.strip().lower())
         if override_job is None:
             print(f"   🆕 STARTUP JOBS: '{job_name}' is new in Base; keeping Base settings.")
             continue
@@ -705,7 +792,7 @@ def merge_startup_jobs(base_value, override_value, path):
             old_value = base_job.get(destination_key)
             new_value = override_job[override_field_key]
 
-            if old_value != new_value or base_field_key is None:
+            if base_field_key is None or canonical(old_value) != canonical(new_value):
                 print(f"   🕒 STARTUP JOBS: '{job_name}.{destination_key}' <- Override ({new_value})")
                 base_job[destination_key] = copy.deepcopy(new_value)
                 updated_fields += 1
@@ -767,10 +854,7 @@ def strict_merge(base, override, path="", is_root=True, preserve_extra_keys=Fals
                     preserve_extra_keys=child_preserves_extras
                 )
             else:
-                b_str = str(base_val).strip()
-                o_str = str(ovr_val).strip()
-
-                if b_str != o_str:
+                if canonical(base_val) != canonical(ovr_val):
                     print(f"   📝 Updating '{current_path}':")
                     print(f"       Old: {value_for_output(current_path, base_val)}")
                     print(f"       New: {value_for_output(current_path, ovr_val)}")
@@ -961,6 +1045,837 @@ def run_batch_manifest(manifest_path, summary_path=None):
     return QUALITY_GATE_EXIT_CODES[overall_status]
 
 
+# ---------------------------------------------------------
+# GATE MODE (one call per build; used by Jenkins)
+# ---------------------------------------------------------
+# Jenkins writes a small request file and runs:
+#   python merge-json.py --gate config-gate-request.json
+# This mode matches environment files to build files, merges them, compares
+# the result with the last approved build of the same project/environment,
+# applies the rules files, and writes one report page plus a summary that
+# Jenkins reads. Exit code 0 means the summary was written (read its status);
+# 1 means the tool itself failed.
+
+GATE_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 1
+RULES_SCHEMA_VERSION = 1
+SNAPSHOT_FILE_PATTERN = re.compile(r'(?i)^appsettings(\..+)?\.json$')
+
+PLAIN_TITLES = {
+    'BASE_ONLY_KEY': 'Key exists only in the new build',
+    'IGNORED_OVERRIDE_KEY': 'Environment key is not in the new build',
+    'ARRAY_REPLACED': 'List replaced by the environment',
+    'VALUE_CLEARED': 'Environment clears a value',
+    'NEW_STARTUP_JOB': 'New startup job',
+    'REMOVED_STARTUP_JOB': 'Startup job removed from the new build',
+    'MISSING_STARTUP_JOB_RUNTIME_VALUE': 'Startup job setting missing in the environment',
+    'IGNORED_STARTUP_JOB_FIELD': 'Startup job field ignored',
+    'STARTUP_JOBS_MISSING_CONTAINER': 'StartupJobs has no Jobs value',
+    'CONFIG_DIRECTORY_MISSING': 'Environment folder missing',
+    'NO_OVERRIDE_FILES': 'No environment files',
+    'NO_BASE_FILE_MATCH': 'Environment file has no build file',
+    'AMBIGUOUS_FILENAME_MATCH': 'Environment file matches several build files',
+    'MULTIPLE_OVERRIDE_FILES': 'Several environment files for one build file',
+    'TYPE_CHANGED': 'Value type differs',
+    'DUPLICATE_CASE_INSENSITIVE_KEY': 'Duplicate key (differs only by case)',
+    'BASE_LOAD_FAILED': 'Build file cannot be read',
+    'OVERRIDE_LOAD_FAILED': 'Environment file cannot be read',
+    'INVALID_ROOT_TYPE': 'File is not a JSON object',
+    'RULE_VIOLATION': 'Rule check failed',
+    'RULES_INVALID': 'Rules file is invalid',
+}
+
+FINAL_FROM_BASE = {
+    'BASE_ONLY_KEY', 'NEW_STARTUP_JOB', 'MISSING_STARTUP_JOB_RUNTIME_VALUE', 'IGNORED_STARTUP_JOB_FIELD',
+}
+FINAL_FROM_OVERRIDE = {'ARRAY_REPLACED', 'VALUE_CLEARED'}
+FINAL_TEXT = {
+    'IGNORED_OVERRIDE_KEY': '(left out of the final file)',
+    'REMOVED_STARTUP_JOB': '(job not included)',
+    'STARTUP_JOBS_MISSING_CONTAINER': "(new build's StartupJobs kept)",
+    'CONFIG_DIRECTORY_MISSING': '(new build files used unchanged)',
+    'NO_OVERRIDE_FILES': '(new build files used unchanged)',
+    'NO_BASE_FILE_MATCH': '(environment file not used)',
+}
+
+
+def plain_explanation(code, message):
+    extra = {
+        'VALUE_CLEARED': 'The final value will be null.',
+        'CONFIG_DIRECTORY_MISSING': 'All build configuration files are used unchanged.',
+        'NO_OVERRIDE_FILES': 'All build configuration files are used unchanged.',
+        'NO_BASE_FILE_MATCH': 'This environment file is not used.',
+        'AMBIGUOUS_FILENAME_MATCH': 'Put the environment file at the same relative path as the build file it belongs to.',
+        'MULTIPLE_OVERRIDE_FILES': 'Keep exactly one environment file per build file.',
+    }
+    if code in extra:
+        return extra[code]
+    return aggregate_final_behavior(code, message)
+
+
+def load_json_exact(path):
+    """Loads one JSON/JSON5 file from an exact path. Returns (data, error)."""
+    try:
+        with open(path, 'r', encoding='utf-8-sig') as handle:
+            return json5.load(handle), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def relative_posix(path, root):
+    return os.path.relpath(path, root).replace('\\', '/')
+
+
+def list_json_files(root):
+    found = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in ('.git', 'node_modules', '__pycache__'))
+        for name in sorted(files):
+            if name.lower().endswith('.json'):
+                found.append(os.path.join(current, name))
+    return found
+
+
+def resolve_relative_ci(root, relative):
+    """Finds root/relative, matching every path segment case-insensitively."""
+    current = root
+    for segment in relative.split('/'):
+        if not os.path.isdir(current):
+            return None
+        wanted = segment.lower()
+        match = None
+        for entry in sorted(os.listdir(current)):
+            if entry.lower() == wanted:
+                match = entry
+                break
+        if match is None:
+            return None
+        current = os.path.join(current, match)
+    return current if os.path.isfile(current) else None
+
+
+def _list_names(items):
+    """Returns ['Name=a', ...] when every item is an object with a unique Name."""
+    names = []
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        key = find_key_case_insensitive(item, 'name')
+        if key is None or not isinstance(item[key], str) or not item[key].strip():
+            return None
+        names.append(item[key].strip())
+    if len({name.lower() for name in names}) != len(names):
+        return None
+    return [f"Name={name}" for name in names]
+
+
+def flatten_leaves(document):
+    """Returns [(path, value)] for every leaf. Lists of named objects use
+    [Name=x] instead of a position, and embedded StartupJobs JSON is expanded,
+    so a diff names the job that changed."""
+    leaves = []
+
+    def walk(value, path, in_startup_jobs):
+        if isinstance(value, dict):
+            if not value:
+                leaves.append((path or '$', {}))
+                return
+            for key, child in value.items():
+                walk(child, join_path(path, key), in_startup_jobs or (not path and key.lower() == 'startupjobs'))
+        elif isinstance(value, list):
+            if not value:
+                leaves.append((path or '$', []))
+                return
+            names = _list_names(value)
+            for index, child in enumerate(value):
+                segment = f"[{names[index]}]" if names else f"[{index}]"
+                walk(child, f"{path}{segment}", in_startup_jobs)
+        elif isinstance(value, str) and in_startup_jobs and value.strip()[:1] in ('{', '['):
+            try:
+                parsed = json5.loads(value)
+            except Exception:
+                leaves.append((path, value))
+                return
+            walk(parsed, path, in_startup_jobs)
+        else:
+            leaves.append((path or '$', value))
+
+    walk(document, '', False)
+    return leaves
+
+
+def render_leaf(path, value):
+    return value_for_output(path, value)
+
+
+def _glob_regex(pattern):
+    """'*' matches anything (dots included); everything else is literal; case-insensitive."""
+    parts = [re.escape(part) for part in pattern.split('*')]
+    return re.compile('^' + '.*'.join(parts) + '$', re.IGNORECASE)
+
+
+def load_rules(rule_files):
+    """Returns (rules, problems). Missing files are fine; invalid ones are problems."""
+    rules = []
+    problems = []
+    for rule_file in rule_files or []:
+        if not rule_file or not os.path.isfile(rule_file):
+            continue
+        data, error = load_json_exact(rule_file)
+        if error is not None:
+            problems.append((rule_file, f"cannot be read: {error}"))
+            continue
+        if not isinstance(data, dict) or data.get('schemaVersion') != RULES_SCHEMA_VERSION or not isinstance(data.get('rules'), list):
+            problems.append((rule_file, 'must be an object with "schemaVersion": 1 and a "rules" array'))
+            continue
+        for index, raw in enumerate(data['rules']):
+            where = f"rules[{index}]"
+            if not isinstance(raw, dict):
+                problems.append((rule_file, f"{where} must be an object"))
+                continue
+            unknown = set(raw) - {'id', 'message', 'severity', 'environments', 'files', 'paths', 'forbid', 'requireNonEmpty'}
+            rule_id = raw.get('id')
+            severity = raw.get('severity', 'REVIEW')
+            paths = raw.get('paths')
+            forbid = raw.get('forbid')
+            require = raw.get('requireNonEmpty', False)
+            error = None
+            if unknown:
+                error = f"unknown field(s): {', '.join(sorted(unknown))}"
+            elif not isinstance(rule_id, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', rule_id):
+                error = 'id must be 1-80 characters of letters, digits, dot, dash or underscore'
+            elif severity not in ('REVIEW', 'FATAL'):
+                error = 'severity must be REVIEW or FATAL'
+            elif not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
+                error = 'paths must be a non-empty list of key-path patterns'
+            elif (forbid is None) == (not require):
+                error = 'use exactly one of "forbid" (a regular expression) or "requireNonEmpty": true'
+            elif require is not False and require is not True:
+                error = 'requireNonEmpty must be true or false'
+            compiled = None
+            if error is None and forbid is not None:
+                try:
+                    compiled = re.compile(forbid)
+                except (re.error, TypeError) as exc:
+                    error = f"forbid is not a valid regular expression: {exc}"
+            for list_field in ('environments', 'files'):
+                if error is None and raw.get(list_field) is not None:
+                    value = raw[list_field]
+                    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+                        error = f"{list_field} must be a list of names"
+            if error is not None:
+                problems.append((rule_file, f"{where} ({rule_id or 'no id'}): {error}"))
+                continue
+            rules.append({
+                'id': rule_id,
+                'message': str(raw.get('message') or ''),
+                'severity': severity,
+                'environments': [v.lower() for v in raw.get('environments') or []],
+                'files': [_glob_regex(v) for v in raw.get('files') or []],
+                'filePatterns': list(raw.get('files') or []),
+                'paths': [_glob_regex(v) for v in paths],
+                'pathPatterns': list(paths),
+                'forbid': compiled,
+                'requireNonEmpty': bool(require),
+                'source': rule_file,
+            })
+    return rules, problems
+
+
+def _scalar_text(value):
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def evaluate_rules(rules, snapshot_raw, target_folders):
+    """snapshot_raw: {file key: [(path, value)]}; target_folders: {label: config folder}.
+    Returns (violations, results) where results summarise each rule."""
+    violations = []
+    results = []
+    for rule in rules:
+        checked_files = 0
+        rule_violations = 0
+        for file_key, leaves in snapshot_raw.items():
+            label, _, relative = file_key.partition('/')
+            folder = (target_folders.get(label) or '').lower()
+            if rule['environments'] and folder not in rule['environments']:
+                continue
+            if rule['files'] and not any(regex.match(relative) for regex in rule['files']):
+                continue
+            checked_files += 1
+            if rule['forbid'] is not None:
+                for path, value in leaves:
+                    if not any(regex.match(path) for regex in rule['paths']):
+                        continue
+                    if isinstance(value, (dict, list)) or value is None:
+                        continue
+                    if rule['forbid'].search(_scalar_text(value)):
+                        rule_violations += 1
+                        violations.append((rule, file_key, path, value))
+            else:
+                for pattern, regex in zip(rule['pathPatterns'], rule['paths']):
+                    matching = [(path, value) for path, value in leaves if regex.match(path)]
+                    if not any(value not in (None, '', [], {}) for _, value in matching):
+                        rule_violations += 1
+                        violations.append((rule, file_key, pattern, None))
+        results.append({
+            'id': rule['id'],
+            'severity': rule['severity'],
+            'message': rule['message'],
+            'checkedFiles': checked_files,
+            'violations': rule_violations,
+            'source': rule['source'],
+        })
+    return violations, results
+
+
+def fingerprint(*parts):
+    material = json.dumps([str(part) for part in parts], ensure_ascii=False)
+    return hashlib.sha256(material.encode('utf-8')).hexdigest()[:20]
+
+
+def make_finding(target, file_key, override_key, event):
+    code = event.get('code', 'CHANGE')
+    base_text = event.get('base')
+    override_text = event.get('override')
+    if code in FINAL_FROM_BASE:
+        final_text = base_text
+    elif code in FINAL_FROM_OVERRIDE:
+        final_text = override_text
+    elif event.get('severity') == 'FATAL':
+        final_text = '(build stops)'
+    else:
+        final_text = FINAL_TEXT.get(code)
+    return {
+        'target': target,
+        'file': file_key,
+        'overrideFile': override_key,
+        'severity': event.get('severity', 'REVIEW'),
+        'code': code,
+        'title': PLAIN_TITLES.get(code, code.replace('_', ' ').capitalize()),
+        'path': event.get('path', '$'),
+        'message': event.get('message', ''),
+        'explanation': plain_explanation(code, event.get('message')),
+        'base': base_text,
+        'override': override_text,
+        'final': final_text,
+        'ruleId': event.get('ruleId'),
+        'fingerprint': fingerprint(
+            file_key, override_key or '', code, event.get('path', '$'),
+            base_text if base_text is not None else '', override_text if override_text is not None else '',
+            event.get('ruleId') or '',
+        ),
+    }
+
+
+def load_previous_state(path, project, environment):
+    """Returns (state, note). A state from another project/environment is ignored."""
+    if not path:
+        return None, 'No earlier approved build was found, so every finding is shown as new.'
+    if not os.path.isfile(path):
+        return None, f"Previous state file not found: {path}. Every finding is shown as new."
+    try:
+        with open(path, 'r', encoding='utf-8-sig') as handle:
+            state = json.load(handle)
+    except Exception as exc:
+        return None, f"Previous state could not be read ({exc}). Every finding is shown as new."
+    if not isinstance(state, dict) or state.get('schemaVersion') != STATE_SCHEMA_VERSION:
+        return None, 'Previous state has an unknown format. Every finding is shown as new.'
+    if str(state.get('project', '')).lower() != project.lower() or \
+            str(state.get('environment', '')).lower() != environment.lower():
+        return None, (
+            f"The earlier build was for {state.get('project')} / {state.get('environment')}, not "
+            f"{project} / {environment}. Every finding is shown as new."
+        )
+    if not isinstance(state.get('acceptedFindings'), list) or not isinstance(state.get('snapshot'), dict):
+        return None, 'Previous state is incomplete. Every finding is shown as new.'
+    return state, None
+
+
+def diff_snapshots(previous, current):
+    """Returns [{file, path, change, before, after}] sorted by file and path."""
+    changes = []
+    for file_key in sorted(set(previous) | set(current), key=str.lower):
+        before = previous.get(file_key)
+        after = current.get(file_key)
+        if before is None:
+            changes.append({'file': file_key, 'path': '(whole file)', 'change': 'file added', 'before': None, 'after': None})
+            continue
+        if after is None:
+            changes.append({'file': file_key, 'path': '(whole file)', 'change': 'file removed', 'before': None, 'after': None})
+            continue
+        for path in sorted(set(before) | set(after), key=str.lower):
+            if path not in before:
+                changes.append({'file': file_key, 'path': path, 'change': 'added', 'before': None, 'after': after[path]})
+            elif path not in after:
+                changes.append({'file': file_key, 'path': path, 'change': 'removed', 'before': before[path], 'after': None})
+            elif before[path] != after[path]:
+                changes.append({'file': file_key, 'path': path, 'change': 'changed', 'before': before[path], 'after': after[path]})
+    return changes
+
+
+def _gate_target(target, all_findings, snapshot_raw, files_info):
+    label = str(target.get('label') or 'Deployment')
+    publish_dir = os.path.abspath(str(target['publishDir']))
+    config_dir = os.path.abspath(str(target['configDir']))
+    folder = str(target.get('configFolder') or os.path.basename(config_dir))
+
+    def add(file_key, override_key, severity, code, path, message, **values):
+        events = []
+        add_event(events, severity, code, path, message, **values)
+        all_findings.append(make_finding(label, file_key, override_key, events[0]))
+
+    if not os.path.isdir(publish_dir):
+        add(f"{label}/", None, 'FATAL', 'BASE_LOAD_FAILED', '$', f"Build output folder does not exist: {publish_dir}")
+        return
+
+    merged_targets = {}
+    if not os.path.isdir(config_dir):
+        add(f"{label}/", None, 'REVIEW', 'CONFIG_DIRECTORY_MISSING', '$',
+            f"Environment configuration folder was not found: configs/.../{folder}")
+    else:
+        overrides = [path for path in list_json_files(config_dir)
+                     if not os.path.basename(path).lower().startswith('config-rules')]
+        if not overrides:
+            add(f"{label}/", None, 'REVIEW', 'NO_OVERRIDE_FILES', '$',
+                f"No environment JSON files were found under {folder}.")
+        base_files = list_json_files(publish_dir)
+        by_name = {}
+        for path in base_files:
+            by_name.setdefault(os.path.basename(path).lower(), []).append(path)
+
+        for override_path in overrides:
+            override_rel = relative_posix(override_path, config_dir)
+            override_key = f"{folder}/{override_rel}"
+            base_path = resolve_relative_ci(publish_dir, override_rel)
+            match_method = 'path'
+            if base_path is None:
+                candidates = by_name.get(os.path.basename(override_path).lower(), [])
+                if not candidates:
+                    add(f"{label}/{override_rel}", override_key, 'REVIEW', 'NO_BASE_FILE_MATCH', '$',
+                        'No build file has this name, so this environment file is not used.')
+                    continue
+                if len(candidates) > 1:
+                    names = ', '.join(relative_posix(c, publish_dir) for c in candidates)
+                    add(f"{label}/{override_rel}", override_key, 'FATAL', 'AMBIGUOUS_FILENAME_MATCH', '$',
+                        f"This environment file matches several build files ({names}). Move it to the same "
+                        f"relative path as the one build file it belongs to.")
+                    continue
+                base_path = candidates[0]
+                match_method = 'file name'
+            base_rel = relative_posix(base_path, publish_dir)
+            file_key = f"{label}/{base_rel}"
+            if file_key in merged_targets:
+                add(file_key, override_key, 'FATAL', 'MULTIPLE_OVERRIDE_FILES', '$',
+                    f"Both {merged_targets[file_key]['override']} and {override_key} target this build file.")
+                continue
+            merged_targets[file_key] = {'path': base_path, 'override': override_key, 'match': match_method}
+
+        for file_key, item in merged_targets.items():
+            base_data, base_error = load_json_exact(item['path'])
+            override_data, override_error = load_json_exact(
+                os.path.join(config_dir, item['override'].split('/', 1)[1].replace('/', os.sep)))
+            if base_error or override_error:
+                if base_error:
+                    add(file_key, item['override'], 'FATAL', 'BASE_LOAD_FAILED', '$', f"Build file cannot be parsed: {base_error}")
+                if override_error:
+                    add(file_key, item['override'], 'FATAL', 'OVERRIDE_LOAD_FAILED', '$', f"Environment file cannot be parsed: {override_error}")
+                item['status'] = 'FATAL'
+                continue
+            if not isinstance(base_data, dict) or not isinstance(override_data, dict):
+                add(file_key, item['override'], 'FATAL', 'INVALID_ROOT_TYPE', '$', 'Both files must contain a JSON object.')
+                item['status'] = 'FATAL'
+                continue
+            report = create_quality_report(base_data, override_data, item['path'], item['override'])
+            for event in report['events']:
+                if event['severity'] in ('REVIEW', 'FATAL'):
+                    all_findings.append(make_finding(label, file_key, item['override'], event))
+            item['status'] = report['status']
+            item['counts'] = report['counts']
+            if report['status'] == 'FATAL':
+                continue
+            with contextlib.redirect_stdout(io.StringIO()):
+                merged = strict_merge(base_data, override_data, is_root=True)
+            output_json = json.dumps(merged, indent=4, ensure_ascii=False)
+            temporary = item['path'] + '.merge-tmp'
+            with open(temporary, 'w', encoding='utf-8') as handle:
+                handle.write(output_json)
+            os.replace(temporary, item['path'])
+
+    # Snapshot: every merged file plus every appsettings*.json of the build.
+    snapshot_paths = {key: item['path'] for key, item in merged_targets.items()}
+    for path in list_json_files(publish_dir):
+        if SNAPSHOT_FILE_PATTERN.match(os.path.basename(path)):
+            snapshot_paths.setdefault(f"{label}/{relative_posix(path, publish_dir)}", path)
+    for file_key, path in sorted(snapshot_paths.items()):
+        data, error = load_json_exact(path)
+        item = merged_targets.get(file_key, {})
+        files_info.append({
+            'file': file_key,
+            'override': item.get('override'),
+            'match': item.get('match', 'not overridden'),
+            'status': item.get('status', 'SAFE'),
+            'sha256': file_sha256(path),
+        })
+        if error is None:
+            snapshot_raw[file_key] = flatten_leaves(data)
+
+
+def run_gate(request_path):
+    global _SECRET_KEY
+    with open(request_path, 'r', encoding='utf-8-sig') as handle:
+        request = json.load(handle)
+    if not isinstance(request, dict) or request.get('schemaVersion') != GATE_SCHEMA_VERSION:
+        raise ValueError('Gate request must be an object with "schemaVersion": 1.')
+    targets = request.get('targets')
+    if not isinstance(targets, list) or not targets:
+        raise ValueError('Gate request must contain a non-empty "targets" array.')
+    for required in ('project', 'environment', 'reportDir', 'stateOut'):
+        if not request.get(required):
+            raise ValueError(f'Gate request is missing "{required}".')
+
+    secret_key = os.environ.get(str(request.get('secretKeyEnv') or 'CONFIG_REVIEW_SECRET_KEY'), '')
+    _SECRET_KEY = secret_key.encode('utf-8') if secret_key else None
+
+    project = str(request['project'])
+    environment = str(request['environment'])
+    report_dir = os.path.abspath(str(request['reportDir']))
+    os.makedirs(report_dir, exist_ok=True)
+
+    findings = []
+    snapshot_raw = {}
+    files_info = []
+    for target in targets:
+        _gate_target(target, findings, snapshot_raw, files_info)
+
+    rules, rule_problems = load_rules(request.get('rulesFiles') or [])
+    for rule_file, problem in rule_problems:
+        events = []
+        add_event(events, 'FATAL', 'RULES_INVALID', '$', f"{os.path.basename(rule_file)}: {problem}")
+        findings.append(make_finding('rules', os.path.basename(rule_file), None, events[0]))
+    target_folders = {
+        str(t.get('label') or 'Deployment'): str(t.get('configFolder') or os.path.basename(str(t['configDir'])))
+        for t in targets
+    }
+    violations, rule_results = evaluate_rules(rules, snapshot_raw, target_folders)
+    for rule, file_key, path, value in violations:
+        message = rule['message'] or f"Rule {rule['id']} failed."
+        if rule['requireNonEmpty']:
+            message = f"{message} Required key is missing or empty."
+        events = []
+        add_event(events, rule['severity'], 'RULE_VIOLATION', path, message,
+                  **({} if rule['requireNonEmpty'] else {'override_value': value}))
+        events[0]['ruleId'] = rule['id']
+        finding = make_finding(file_key.split('/', 1)[0], file_key, None, events[0])
+        finding['title'] = f"Rule {rule['id']}"
+        finding['explanation'] = rule['message'] or 'A configured rule failed.'
+        finding['final'] = finding['override']
+        findings.append(finding)
+
+    previous, previous_note = load_previous_state(request.get('previousState'), project, environment)
+    accepted = set(previous['acceptedFindings']) if previous else set()
+    for finding in findings:
+        if finding['severity'] == 'FATAL':
+            finding['state'] = 'blocking'
+        elif finding['fingerprint'] in accepted:
+            finding['state'] = 'accepted'
+        else:
+            finding['state'] = 'new'
+
+    snapshot = {
+        file_key: {path: render_leaf(path, value) for path, value in leaves}
+        for file_key, leaves in snapshot_raw.items()
+    }
+    secrets_comparable = _SECRET_KEY is not None and bool(previous and previous.get('secretsComparable'))
+    server_changes = diff_snapshots(previous['snapshot'], snapshot) if previous else None
+
+    blocking = [f for f in findings if f['state'] == 'blocking']
+    new = [f for f in findings if f['state'] == 'new']
+    accepted_list = [f for f in findings if f['state'] == 'accepted']
+    status = 'FATAL' if blocking else ('REVIEW' if new else 'SAFE')
+
+    generated = datetime.now(timezone.utc).isoformat()
+    context = {
+        'project': project,
+        'environment': environment,
+        'build': str(request.get('build') or ''),
+        'buildUrl': str(request.get('buildUrl') or ''),
+        'configCommit': str(request.get('configCommit') or ''),
+        'generatedAtUtc': generated,
+        'previousBuild': (previous or {}).get('build'),
+        'previousConfigCommit': (previous or {}).get('configCommit'),
+        'previousNote': previous_note,
+        'secretsComparable': secrets_comparable,
+        'secretKeyPresent': _SECRET_KEY is not None,
+    }
+
+    state = {
+        'schemaVersion': STATE_SCHEMA_VERSION,
+        'project': project,
+        'environment': environment,
+        'build': context['build'],
+        'configCommit': context['configCommit'],
+        'createdAtUtc': generated,
+        'secretsComparable': _SECRET_KEY is not None,
+        'acceptedFindings': sorted({f['fingerprint'] for f in findings if f['severity'] == 'REVIEW'}),
+        'snapshot': snapshot,
+    }
+    write_json_document(str(request['stateOut']), state)
+
+    summary = {
+        'schemaVersion': GATE_SCHEMA_VERSION,
+        **context,
+        'status': status,
+        'counts': {
+            'blocking': len(blocking),
+            'new': len(new),
+            'accepted': len(accepted_list),
+            'serverChanges': None if server_changes is None else len(server_changes),
+            'rules': len(rules),
+            'ruleViolations': len(violations),
+            'files': len(files_info),
+        },
+        'files': files_info,
+        'findings': findings,
+        'rules': rule_results,
+    }
+    write_json_document(os.path.join(report_dir, 'gate-summary.json'), summary)
+    write_gate_report(report_dir, summary, server_changes)
+    write_gate_texts(report_dir, summary)
+    print(
+        f"🧭 Config check: {status} (blocking={len(blocking)}, new={len(new)}, accepted={len(accepted_list)}, "
+        f"rules={len(rules)}, files={len(files_info)}, "
+        f"server changes={'n/a' if server_changes is None else len(server_changes)})"
+    )
+    if previous_note:
+        print(f"ℹ️ {previous_note}")
+    return 0
+
+
+def write_gate_texts(report_dir, summary):
+    """review.txt feeds the Jenkins approval prompt; summary.txt is the plain record."""
+    new = [f for f in summary['findings'] if f['state'] == 'new']
+    blocking = [f for f in summary['findings'] if f['state'] == 'blocking']
+    lines = []
+    for index, finding in enumerate((blocking + new)[:15], start=1):
+        lines.append(f"{index}. [{finding['severity']}] {finding['title']}: {finding['file']} -> {finding['path']}")
+        lines.append(f"   {finding['explanation']}")
+    remaining = len(blocking) + len(new) - 15
+    if remaining > 0:
+        lines.append(f"... and {remaining} more on the report page.")
+    with open(os.path.join(report_dir, 'review.txt'), 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(lines) + '\n')
+
+    counts = summary['counts']
+    record = [
+        'Configuration check',
+        f"Project: {summary['project']}",
+        f"Environment: {summary['environment']}",
+        f"Build: {summary['build']}",
+        f"Config commit: {summary['configCommit'] or 'unknown'}",
+        f"Compared with: {summary['previousBuild'] or 'no earlier approved build'}",
+        f"Status: {summary['status']}",
+        f"Blocking: {counts['blocking']}  New: {counts['new']}  Already accepted: {counts['accepted']}",
+        f"Rule violations: {counts['ruleViolations']} of {counts['rules']} rule(s)",
+        '',
+        'Final files (SHA-256):',
+    ]
+    for item in summary['files']:
+        record.append(f"  {item['sha256']}  {item['file']}  <= {item['override'] or '(not overridden)'}")
+    record.append('')
+    record.append('Findings:')
+    for finding in summary['findings']:
+        record.append(
+            f"  [{finding['state']}] {finding['severity']} {finding['code']} {finding['file']} -> {finding['path']} "
+            f"({finding['fingerprint']})"
+        )
+    with open(os.path.join(report_dir, 'summary.txt'), 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(record) + '\n')
+
+
+def _e(value):
+    return html.escape('' if value is None else str(value))
+
+
+def _value_cell(value, empty='—'):
+    if value is None:
+        return f'<span class="none">{_e(empty)}</span>'
+    return f'<code>{_e(value)}</code>'
+
+
+def _finding_card(finding):
+    state = finding['state']
+    badge = {'blocking': 'Blocks the build', 'new': 'New', 'accepted': 'Accepted earlier'}[state]
+    return f'''
+<article class="finding {state}">
+  <header><span class="badge {state}">{_e(badge)}</span><h3>{_e(finding['title'])}</h3></header>
+  <p class="where"><code>{_e(finding['path'])}</code> in <b>{_e(finding['file'])}</b>{
+      f" · environment file <b>{_e(finding['overrideFile'])}</b>" if finding.get('overrideFile') else ''}</p>
+  <div class="values">
+    <div><span>New build</span>{_value_cell(finding.get('base'))}</div>
+    <div><span>Environment</span>{_value_cell(finding.get('override'))}</div>
+    <div class="final"><span>Final</span>{_value_cell(finding.get('final'))}</div>
+  </div>
+  <p class="why">{_e(finding['explanation'])}</p>
+</article>'''
+
+
+def write_gate_report(report_dir, summary, server_changes):
+    findings = summary['findings']
+    blocking = [f for f in findings if f['state'] == 'blocking']
+    new = [f for f in findings if f['state'] == 'new']
+    accepted = [f for f in findings if f['state'] == 'accepted']
+    counts = summary['counts']
+    status = summary['status']
+    status_text = {
+        'FATAL': 'Blocked: fix the problems below',
+        'REVIEW': 'Needs a decision',
+        'SAFE': 'Nothing new to decide',
+    }[status]
+
+    notes = []
+    if summary.get('previousNote'):
+        notes.append(summary['previousNote'])
+    if not summary.get('secretKeyPresent'):
+        notes.append('Secret values are hidden and not compared between builds.')
+
+    sections = []
+    if blocking:
+        sections.append(f'''<section id="blocking"><h2>Blocking problems <small>{len(blocking)}</small></h2>
+<p class="lead">The build stops until these are fixed in the code or the config repository.</p>
+{''.join(_finding_card(f) for f in blocking)}</section>''')
+
+    if new:
+        decide_lead = 'These findings did not exist in the last approved build.'
+    else:
+        decide_lead = 'Every finding was already present in the last approved build.'
+    sections.append(f'''<section id="decide"><h2>Needs your decision <small>{len(new)}</small></h2>
+<p class="lead">{_e(decide_lead)}</p>
+{''.join(_finding_card(f) for f in new) or '<p class="empty">Nothing new.</p>'}</section>''')
+
+    if server_changes is None:
+        server_body = '<p class="empty">No earlier approved build to compare with.</p>'
+    elif not server_changes:
+        server_body = '<p class="empty">The final configuration is identical to the last approved build.</p>'
+    else:
+        groups = {}
+        for change in server_changes:
+            groups.setdefault(change['file'], []).append(change)
+        blocks = []
+        for file_key, changes in groups.items():
+            rows = ''.join(
+                f'<tr class="{_e(c["change"].split()[-1])}"><td><code>{_e(c["path"])}</code></td>'
+                f'<td>{_e(c["change"])}</td><td>{_value_cell(c["before"])}</td><td>{_value_cell(c["after"])}</td></tr>'
+                for c in changes
+            )
+            blocks.append(
+                f'<h3 class="file">{_e(file_key)} <small>{len(changes)}</small></h3>'
+                f'<div class="table"><table><thead><tr><th>Key</th><th>Change</th><th>Before</th><th>After</th>'
+                f'</tr></thead><tbody>{rows}</tbody></table></div>'
+            )
+        server_body = ''.join(blocks)
+    compared = f" (compared with {summary['previousBuild']})" if summary.get('previousBuild') else ''
+    sections.append(f'''<section id="server"><h2>What changes on the server{_e(compared)}
+<small>{'—' if server_changes is None else len(server_changes)}</small></h2>{server_body}</section>''')
+
+    if summary['rules']:
+        rows = ''.join(
+            f'<tr class="{"bad" if r["violations"] else "ok"}"><td><code>{_e(r["id"])}</code></td><td>{_e(r["severity"])}</td>'
+            f'<td>{_e(r["message"])}</td><td>{r["checkedFiles"]}</td>'
+            f'<td>{"passed" if not r["violations"] else str(r["violations"]) + " failed"}</td></tr>'
+            for r in summary['rules']
+        )
+        rules_body = (f'<div class="table"><table><thead><tr><th>Rule</th><th>Level</th><th>Checks</th><th>Files</th>'
+                      f'<th>Result</th></tr></thead><tbody>{rows}</tbody></table></div>')
+    else:
+        rules_body = ('<p class="empty">No rules are configured. Add configs/config-rules.json or '
+                      'configs/&lt;project&gt;/config-rules.json to the config repository.</p>')
+    sections.append(f'<section id="rules"><h2>Rule checks <small>{len(summary["rules"])}</small></h2>{rules_body}</section>')
+
+    sections.append(f'''<details id="accepted"><summary>Already accepted <small>{len(accepted)}</small></summary>
+{''.join(_finding_card(f) for f in accepted) or '<p class="empty">None.</p>'}</details>''')
+
+    file_rows = ''.join(
+        f'<tr><td>{_e(item["file"])}</td><td>{_e(item["override"] or "—")}</td><td>{_e(item["match"])}</td>'
+        f'<td><code>{_e(item["sha256"])}</code></td></tr>'
+        for item in summary['files']
+    )
+    sections.append(f'''<details id="files"><summary>Files checked <small>{len(summary["files"])}</small></summary>
+<div class="table"><table><thead><tr><th>Final file</th><th>Environment file</th><th>Matched by</th><th>SHA-256</th></tr></thead>
+<tbody>{file_rows}</tbody></table></div></details>''')
+
+    commit = summary.get('configCommit') or 'unknown'
+    document = f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Config Review</title><link rel="stylesheet" href="config-review.css"></head>
+<body><header class="top {status.lower()}"><div>
+<p class="eyebrow">Configuration check · {_e(summary['build'])}</p>
+<h1>{_e(summary['project'])} · {_e(summary['environment'])}</h1>
+<p class="meta">Config commit <code>{_e(commit[:12])}</code> · generated {_e(summary['generatedAtUtc'][:19].replace('T', ' '))} UTC</p>
+</div><div class="status">{_e(status_text)}</div></header>
+<nav class="stats">
+<a href="#blocking" class="stat blocking"><b>{counts['blocking']}</b><span>Blocking</span></a>
+<a href="#decide" class="stat new"><b>{counts['new']}</b><span>New, needs decision</span></a>
+<a href="#server" class="stat"><b>{'—' if counts['serverChanges'] is None else counts['serverChanges']}</b><span>Server changes</span></a>
+<a href="#rules" class="stat"><b>{counts['ruleViolations']}</b><span>Rule violations</span></a>
+<a href="#accepted" class="stat"><b>{counts['accepted']}</b><span>Already accepted</span></a>
+</nav>
+{''.join(f'<p class="note">{_e(n)}</p>' for n in notes)}
+<main>{''.join(sections)}</main></body></html>'''
+
+    stylesheet = GATE_STYLESHEET.strip()
+    with open(os.path.join(report_dir, 'index.html'), 'w', encoding='utf-8') as handle:
+        handle.write(document)
+    with open(os.path.join(report_dir, 'config-review.css'), 'w', encoding='utf-8') as handle:
+        handle.write(stylesheet)
+
+
+GATE_STYLESHEET = '''
+:root{--bg:#f4f6f9;--panel:#fff;--ink:#172033;--muted:#5d6b80;--line:#dde3eb;--blue:#2257d6;--red:#b42318;--red-bg:#fdecea;--amber:#8a5300;--amber-bg:#fff3d6;--green:#16794a;--green-bg:#e8f6ee;--code:#f6f8fb}
+@media (prefers-color-scheme:dark){:root{--bg:#10151e;--panel:#18202c;--ink:#e6ebf2;--muted:#9aa7b8;--line:#2b3646;--blue:#7aa2ff;--red:#ff8a80;--red-bg:#3a1d1d;--amber:#ffc46b;--amber-bg:#3a2d14;--green:#6fd3a0;--green-bg:#14302a;--code:#111823}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",Arial,sans-serif}
+code{font:12.5px/1.45 Consolas,"Courier New",monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere;white-space:pre-wrap}
+.top{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:22px 28px;background:var(--panel);border-bottom:4px solid var(--green)}
+.top.review{border-bottom-color:#d98a00}.top.fatal{border-bottom-color:var(--red)}
+.top h1{margin:2px 0;font-size:24px}.eyebrow{margin:0;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.08em}.meta{margin:0;color:var(--muted)}
+.status{font-weight:700;padding:9px 14px;border-radius:8px;background:var(--green-bg);color:var(--green)}
+.review .status{background:var(--amber-bg);color:var(--amber)}.fatal .status{background:var(--red-bg);color:var(--red)}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;padding:14px 28px}
+.stat{display:flex;flex-direction:column;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;color:inherit;text-decoration:none}
+.stat b{font-size:22px}.stat span{color:var(--muted);font-size:12.5px}.stat.blocking{border-left-color:var(--red)}.stat.new{border-left-color:#d98a00}
+.note{margin:0 28px 8px;padding:9px 13px;border-radius:8px;background:var(--panel);border:1px dashed var(--line);color:var(--muted)}
+main{padding:6px 28px 40px;max-width:1280px}
+section,details{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 20px;margin:14px 0}
+h2,summary{font-size:18px;margin:0 0 6px;font-weight:700}summary{cursor:pointer;margin:0}h2 small,summary small,h3 small{color:var(--muted);font-weight:400;margin-left:6px}
+.lead,.empty{color:var(--muted);margin:4px 0 12px}
+.finding{border:1px solid var(--line);border-left:5px solid #d98a00;border-radius:8px;padding:12px 14px;margin:12px 0}
+.finding.blocking{border-left-color:var(--red)}.finding.accepted{border-left-color:var(--line)}
+.finding header{display:flex;align-items:center;gap:10px}.finding h3{margin:0;font-size:15px}
+.badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:12px;background:var(--amber-bg);color:var(--amber);white-space:nowrap}
+.badge.blocking{background:var(--red-bg);color:var(--red)}.badge.accepted{background:var(--code);color:var(--muted)}
+.where{margin:6px 0 10px;color:var(--muted)}.why{margin:10px 0 0}
+.values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.values div{display:flex;flex-direction:column;gap:4px;min-width:0}.values span{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.values .final code{outline:2px solid var(--blue)}.none{color:var(--muted)}
+h3.file{font-size:14px;margin:14px 0 6px;overflow-wrap:anywhere}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
+tr.added td:nth-child(2){color:var(--green)}tr.removed td:nth-child(2){color:var(--red)}tr.changed td:nth-child(2){color:var(--amber)}
+tr.bad td:last-child{color:var(--red);font-weight:700}tr.ok td:last-child{color:var(--green)}
+details>*:not(summary){margin-top:12px}
+@media (max-width:760px){.top{display:block;padding:18px 16px}.status{margin-top:10px;display:inline-block}.stats{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 16px}main{padding:6px 16px 30px}.note{margin:0 16px 8px}.values{grid-template-columns:1fr}section,details{padding:14px}}
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description="Merges JSON files (Smart Case-Insensitive Search & Strict Mode).")
     parser.add_argument('base_file', nargs='?', help="Path to base JSON.")
@@ -981,8 +1896,16 @@ def main():
     parser.add_argument('--aggregate-project', default='Unknown project', help="Project label for the aggregate report.")
     parser.add_argument('--aggregate-environment', default='Unknown environment', help="Environment label for the aggregate report.")
     parser.add_argument('--aggregate-build', default='Unknown build', help="Build label for the aggregate report.")
+    parser.add_argument('--gate', help="Run the whole configuration check described by this request file (Jenkins).")
 
     args = parser.parse_args()
+
+    if args.gate:
+        try:
+            sys.exit(run_gate(args.gate))
+        except Exception as exc:
+            print(f"❌ Configuration check failed: {exc}")
+            sys.exit(1)
 
     if args.batch_manifest:
         try:

@@ -9,6 +9,7 @@ These tools are **not** the long-term Control Plane architecture. They are compa
 | Tool | Path | Current purpose | Target direction |
 |---|---|---|---|
 | Configuration Merge / Quality Gate | `tools/config-merge/` | Merge Base + environment configuration, classify SAFE/REVIEW/FATAL changes, produce evidence and visual reports | ReleaseOps configuration-validation capability exposed through the Control Plane / Portal while preserving the current merge policy |
+| XBank unified Jenkins pipeline | `tools/jenkins/Jenkinsfile` | Reference copy of the current Jenkins job: build, configuration check (`merge-json.py --gate`), packaging, FTP release with Agent manifest, Deployment Agent v2 deploy | Replaced by GitLab CI + Control Plane release flow |
 | Release Notes Generator | `tools/release-notes/` | Build Jira-aware HTML release notes from Git history and version tags | Release metadata / Release Intelligence capability with machine-readable output plus Portal rendering |
 
 ## Legacy references
