@@ -588,6 +588,7 @@ def cleanupGeneratedWorkspace() {
             'generate_deploy_agent_totp.py',
             'deploy_with_agent.ps1',
             'deploy_agent_v2.ps1',
+            'deploy_agent_v2.py',
             'ReleaseNotes.html',
             'config-merge-summary.txt',
             'config-merge-review.txt',
@@ -730,6 +731,8 @@ def writeReleaseManifest(agentProject, artifact) {
 // Deployment Agent v2: submit a durable job for the release already on the FTP,
 // approve it when the Agent asks, and follow it to the end. The Agent downloads
 // the ZIP from its 'release-ftp' source and verifies size and SHA-256 itself.
+// Written in Python (standard library only) rather than PowerShell, because
+// antivirus heuristics flag PowerShell that builds web requests from variables.
 def deployWithAgent(agentProject) {
     if (env.AGENT_RELEASE != 'true' || !env.MAIN_ZIP_NAME?.trim()) {
         error("No Agent release was published by this build, so there is nothing to deploy.")
@@ -741,195 +744,235 @@ def deployWithAgent(agentProject) {
         idempotencyKey = idempotencyKey.substring(idempotencyKey.length() - 160)
     }
 
-    // Create this Jenkins credential as Secret Text:
-    //   ID: deploy-agent-totp-secret
-    //   Value: the Base32 TOTP secret used by the Deployment Agent
-    withCredentials([string(credentialsId: 'deploy-agent-totp-secret', variable: 'DEPLOY_AGENT_TOTP_SECRET')]) {
-        writeFile file: 'generate_deploy_agent_totp.py', text: '''
+    writeFile file: 'deploy_agent_v2.py', encoding: 'UTF-8', text: '''# Deployment Agent v2 client used by Jenkins: submits one durable job for the
+# release already on the FTP, approves it when the Agent asks, and follows it
+# to the end. Standard library only. Settings arrive as DA_* environment
+# variables; the TOTP secret arrives as DEPLOY_AGENT_TOTP_SECRET.
 import base64
 import hashlib
 import hmac
+import json
 import os
+import ssl
 import struct
+import sys
 import time
+import urllib.error
+import urllib.request
 
-secret = os.environ["DEPLOY_AGENT_TOTP_SECRET"].strip().replace(" ", "").upper()
-if not secret:
-    raise SystemExit("DEPLOY_AGENT_TOTP_SECRET is empty")
-secret += "=" * ((8 - len(secret) % 8) % 8)
-key = base64.b32decode(secret, casefold=True)
-counter = int(time.time()) // 30
-digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
-offset = digest[-1] & 0x0F
-value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
-print(f"{value % 1000000:06d}")
+BASE = os.environ["DA_BASE_URL"].rstrip("/")
+PROJECT = os.environ["DA_PROJECT"]
+SOURCE = os.environ["DA_SOURCE"]
+KEY = os.environ["DA_KEY"]
+EXPECTED = os.environ["DA_VERSION"]
+POLL_SECONDS = int(os.environ.get("DA_POLL_SECONDS", "10"))
+MAX_FAILURES = 6
+RETRY_STATUSES = (502, 503, 504)
+FAILED_STATES = ("FAILED", "ROLLED_BACK", "CANCELLED", "INTERRUPTED")
+TLS = ssl.create_default_context()
+
+
+class DeployError(Exception):
+    pass
+
+
+def totp_code():
+    secret = os.environ.get("DEPLOY_AGENT_TOTP_SECRET", "").strip().replace(" ", "").upper()
+    if not secret:
+        raise DeployError("DEPLOY_AGENT_TOTP_SECRET is empty.")
+    secret += "=" * ((8 - len(secret) % 8) % 8)
+    key = base64.b32decode(secret, casefold=True)
+    counter = int(time.time()) // 30
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 15
+    value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    return "%06d" % (value % 1000000)
+
+
+def parse(raw):
+    try:
+        return json.loads(raw.decode("utf-8")) if raw else None
+    except ValueError:
+        return raw.decode("utf-8", "replace")[:500]
+
+
+def call(method, path, body=None):
+    """Returns (status, body). Raises OSError when no HTTP answer arrived."""
+    headers = {"X-TOTP-Code": totp_code(), "Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60, context=TLS) as response:
+            return response.status, parse(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, parse(exc.read())
+
+
+def detail(body):
+    if isinstance(body, dict) and "detail" in body:
+        body = body["detail"]
+    if isinstance(body, str):
+        return body
+    return json.dumps(body)
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def submit():
+    request = {
+        "project": PROJECT,
+        "artifact": {
+            "source": SOURCE,
+            "key": KEY,
+            "sizeBytes": int(os.environ["DA_SIZE"]),
+            "sha256": os.environ["DA_SHA256"],
+        },
+        "expectedVersion": EXPECTED,
+        "idempotencyKey": os.environ["DA_IDEMPOTENCY_KEY"],
+    }
+    say("Deployment Agent: " + BASE)
+    say("Submitting job: project=%s version=%s artifact=%s:%s" % (PROJECT, EXPECTED, SOURCE, KEY))
+    status, body = 0, None
+    for attempt in range(1, 6):
+        try:
+            status, body = call("POST", "/api/v2/deployments", request)
+            if status not in RETRY_STATUSES:
+                break
+            say("Agent answered HTTP %d; retrying (%d/5)..." % (status, attempt))
+        except OSError as exc:
+            if attempt == 5:
+                raise DeployError("Agent not reachable at %s: %s" % (BASE, exc))
+            say("Agent not reachable (%s); retrying (%d/5)..." % (exc, attempt))
+        time.sleep(2 ** attempt)
+
+    if status == 409:
+        info = body.get("detail") if isinstance(body, dict) else None
+        if isinstance(info, dict) and info.get("code") == "ACTIVE_PROJECT_JOB_EXISTS":
+            raise DeployError(
+                "Project '%s' already has a running job: %s. Wait for it or cancel it, then rebuild."
+                % (PROJECT, info.get("activeJobId"))
+            )
+        raise DeployError("Agent refused the job (409): " + detail(body))
+    if status == 401:
+        raise DeployError(
+            "Agent rejected the TOTP code (401). Check the deploy-agent-totp-secret credential "
+            "and the Jenkins machine clock."
+        )
+    if status == 403:
+        raise DeployError("Agent refused this Jenkins host (403). Add its IP to the Agent allowed list.")
+    if status not in (200, 202):
+        raise DeployError("Agent rejected the job (HTTP %d): %s" % (status, detail(body)))
+
+    job_id = body["jobId"]
+    replay = " (existing job for this build)" if body.get("idempotentReplay") else ""
+    say("Job %s accepted%s" % (job_id, replay))
+    return job_id
+
+
+def failure_hint(job):
+    error = job.get("error") or {}
+    if error.get("code") == "ARTIFACT_NOT_FOUND":
+        return (
+            " The Agent looked for '%s' inside the base_path of its '%s' source. Jenkins uploaded "
+            "it to /deploy/%s, so that source must read the same FTP server with base_path /deploy."
+            % (KEY, SOURCE, KEY)
+        )
+    return ""
+
+
+def follow(job_id):
+    deadline = time.time() + 60 * int(os.environ.get("DA_WAIT_MINUTES", "60"))
+    failures = 0
+    last_line = ""
+    approval_sent = False
+    while True:
+        if time.time() > deadline:
+            raise DeployError(
+                "Stopped waiting after %s minutes. Job %s is still on the Agent; follow it with: "
+                "deployctl job watch %s" % (os.environ.get("DA_WAIT_MINUTES", "60"), job_id, job_id)
+            )
+        try:
+            status, job = call("GET", "/api/v2/deployments/" + job_id)
+        except OSError as exc:
+            status, job = 0, str(exc)
+        if status == 0 or status in RETRY_STATUSES:
+            failures += 1
+            if failures >= MAX_FAILURES:
+                raise DeployError(
+                    "Lost contact with the Agent (%d failed polls). Job %s may still be running; "
+                    "follow it with: deployctl job watch %s" % (failures, job_id, job_id)
+                )
+            say("Poll failed (HTTP %d); retrying..." % status)
+            time.sleep(POLL_SECONDS)
+            continue
+        if status != 200:
+            raise DeployError("Could not read job %s (HTTP %d): %s" % (job_id, status, detail(job)))
+        failures = 0
+
+        state = job.get("state")
+        progress = (job.get("progress") or {}).get("overallPercent")
+        line = "%s | %s | %s%% | %s" % (state, job.get("stage"), progress, job.get("message"))
+        if line != last_line:
+            say("  " + line)
+            last_line = line
+
+        if state == "READY" and job.get("requiresApproval") and not job.get("approvedBy") and not approval_sent:
+            detected = job.get("detectedVersion")
+            if detected and detected != EXPECTED:
+                raise DeployError(
+                    "Not approving job %s: ZIP version is '%s', expected '%s'." % (job_id, detected, EXPECTED)
+                )
+            approval_status, approval_body = call("POST", "/api/v2/deployments/%s/approve" % job_id)
+            if approval_status in (200, 202):
+                approval_sent = True
+                say("Approved job %s (version %s)" % (job_id, detected))
+            elif approval_status == 409:
+                say("Approval not accepted in the current state; continuing to watch.")
+            else:
+                raise DeployError("Approval failed (HTTP %d): %s" % (approval_status, detail(approval_body)))
+
+        if state == "SUCCEEDED":
+            if job.get("resultVersion") != EXPECTED:
+                raise DeployError(
+                    "Job %s succeeded but the Agent reports version '%s', expected '%s'."
+                    % (job_id, job.get("resultVersion"), EXPECTED)
+                )
+            say("Deployment succeeded: project=%s version=%s job=%s" % (PROJECT, job.get("resultVersion"), job_id))
+            return
+        if state in FAILED_STATES:
+            error = job.get("error") or {}
+            reason = "%s: %s" % (error.get("code"), error.get("message")) if error else job.get("message")
+            if state == "ROLLED_BACK":
+                raise DeployError(
+                    "Deployment failed and the previous release was restored (job %s). %s" % (job_id, reason)
+                )
+            raise DeployError("Deployment ended in %s (job %s). %s%s" % (state, job_id, reason, failure_hint(job)))
+
+        time.sleep(POLL_SECONDS)
+
+
+def main():
+    try:
+        follow(submit())
+    except DeployError as exc:
+        say("ERROR: %s" % exc)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
 '''
 
-        // Values are passed as environment variables, so nothing needs escaping
-        // inside the PowerShell script below.
-        writeFile file: 'deploy_agent_v2.ps1', text: '''
-$ErrorActionPreference = 'Stop'
-$base = $env:DA_BASE_URL.TrimEnd('/')
-$expectedVersion = $env:DA_VERSION
-$pollSeconds = 10
-$maxConsecutiveFailures = 6
-$retryStatuses = @(502, 503, 504)
-$failedStates = @('FAILED', 'ROLLED_BACK', 'CANCELLED', 'INTERRUPTED')
-
-function Get-TotpCode {
-    $code = (& $env:DA_PYTHON .\\generate_deploy_agent_totp.py | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $code -notmatch '^\\d{6}$') {
-        throw 'Could not generate a valid Deployment Agent TOTP code.'
-    }
-    return $code
-}
-
-# Returns @{ Status; Body }. Throws only when no HTTP answer arrived (network error).
-function Invoke-Agent([string]$Method, [string]$Path, $Body = $null) {
-    $request = @{
-        Uri                = "$base$Path"
-        Method             = $Method
-        Headers            = @{ 'X-TOTP-Code' = (Get-TotpCode) }
-        TimeoutSec         = 60
-        SkipHttpErrorCheck = $true
-        StatusCodeVariable = 'httpStatus'
-    }
-    if ($null -ne $Body) {
-        $request.Body = ($Body | ConvertTo-Json -Depth 6 -Compress)
-        $request.ContentType = 'application/json'
-    }
-    $response = Invoke-RestMethod @request
-    return [pscustomobject]@{ Status = [int]$httpStatus; Body = $response }
-}
-
-function Format-Detail($Body) {
-    if ($null -eq $Body) { return '<empty>' }
-    if ($Body.PSObject.Properties.Name -contains 'detail') { $Body = $Body.detail }
-    if ($Body -is [string]) { return $Body }
-    return ($Body | ConvertTo-Json -Depth 6 -Compress)
-}
-
-# 1) Submit the job. The idempotency key makes every retry safe.
-$jobRequest = [ordered]@{
-    project         = $env:DA_PROJECT
-    artifact        = [ordered]@{
-        source    = $env:DA_SOURCE
-        key       = $env:DA_KEY
-        sizeBytes = [long]$env:DA_SIZE
-        sha256    = $env:DA_SHA256
-    }
-    expectedVersion = $expectedVersion
-    idempotencyKey  = $env:DA_IDEMPOTENCY_KEY
-}
-Write-Host "Deployment Agent: $base"
-Write-Host "Submitting job: project=$($env:DA_PROJECT) version=$expectedVersion artifact=$($env:DA_SOURCE):$($env:DA_KEY)"
-
-$created = $null
-for ($attempt = 1; $attempt -le 5; $attempt++) {
-    try {
-        $created = Invoke-Agent 'POST' '/api/v2/deployments' $jobRequest
-        if ($retryStatuses -notcontains $created.Status) { break }
-        Write-Host "Agent answered HTTP $($created.Status); retrying ($attempt/5)..."
-    } catch {
-        if ($attempt -eq 5) { throw }
-        Write-Host "Agent not reachable ($($_.Exception.Message)); retrying ($attempt/5)..."
-    }
-    Start-Sleep -Seconds ([math]::Pow(2, $attempt))
-}
-
-if ($created.Status -eq 409) {
-    $detail = $created.Body.detail
-    if ($detail.code -eq 'ACTIVE_PROJECT_JOB_EXISTS') {
-        throw "Project '$($env:DA_PROJECT)' already has a running job: $($detail.activeJobId). Wait for it or cancel it, then rebuild."
-    }
-    throw "Agent refused the job (409): $(Format-Detail $created.Body)"
-}
-if ($created.Status -eq 401) {
-    throw 'Agent rejected the TOTP code (401). Check the deploy-agent-totp-secret credential and the Jenkins agent clock.'
-}
-if ($created.Status -eq 403) {
-    throw 'Agent refused this Jenkins host (403). Add its IP to the Agent allowed list.'
-}
-if ($created.Status -ne 202 -and $created.Status -ne 200) {
-    throw "Agent rejected the job (HTTP $($created.Status)): $(Format-Detail $created.Body)"
-}
-
-$jobId = $created.Body.jobId
-$replay = if ($created.Body.idempotentReplay) { ' (existing job for this build)' } else { '' }
-Write-Host "Job $jobId accepted$replay"
-
-# 2) Follow the job, approving it when the Agent waits for approval.
-$deadline = (Get-Date).AddMinutes([int]$env:DA_WAIT_MINUTES)
-$failures = 0
-$lastLine = ''
-$approvalSent = $false
-
-while ($true) {
-    if ((Get-Date) -gt $deadline) {
-        throw "Stopped waiting after $($env:DA_WAIT_MINUTES) minutes. Job $jobId is still on the Agent; follow it with: deployctl job watch $jobId"
-    }
-
-    $poll = $null
-    try {
-        $poll = Invoke-Agent 'GET' "/api/v2/deployments/$jobId"
-    } catch {
-        $poll = [pscustomobject]@{ Status = 0; Body = $_.Exception.Message }
-    }
-    if ($poll.Status -eq 0 -or $retryStatuses -contains $poll.Status) {
-        $failures++
-        if ($failures -ge $maxConsecutiveFailures) {
-            throw "Lost contact with the Agent ($failures failed polls). Job $jobId may still be running; follow it with: deployctl job watch $jobId"
-        }
-        Write-Host "Poll failed (HTTP $($poll.Status)); retrying..."
-        Start-Sleep -Seconds $pollSeconds
-        continue
-    }
-    if ($poll.Status -ne 200) {
-        throw "Could not read job $jobId (HTTP $($poll.Status)): $(Format-Detail $poll.Body)"
-    }
-    $failures = 0
-    $job = $poll.Body
-
-    $line = "$($job.state) | $($job.stage) | $($job.progress.overallPercent)% | $($job.message)"
-    if ($line -ne $lastLine) {
-        Write-Host "  $line"
-        $lastLine = $line
-    }
-
-    if ($job.state -eq 'READY' -and $job.requiresApproval -and -not $job.approvedBy -and -not $approvalSent) {
-        if ($job.detectedVersion -and $job.detectedVersion -ne $expectedVersion) {
-            throw "Not approving job ${jobId}: ZIP version is '$($job.detectedVersion)', expected '$expectedVersion'."
-        }
-        $approval = Invoke-Agent 'POST' "/api/v2/deployments/$jobId/approve"
-        if ($approval.Status -eq 202 -or $approval.Status -eq 200) {
-            $approvalSent = $true
-            Write-Host "Approved job $jobId (version $($job.detectedVersion))"
-        } elseif ($approval.Status -eq 409) {
-            Write-Host "Approval not accepted in the current state; continuing to watch."
-        } else {
-            throw "Approval failed (HTTP $($approval.Status)): $(Format-Detail $approval.Body)"
-        }
-    }
-
-    if ($job.state -eq 'SUCCEEDED') {
-        if ($job.resultVersion -ne $expectedVersion) {
-            throw "Job $jobId succeeded but the Agent reports version '$($job.resultVersion)', expected '$expectedVersion'."
-        }
-        Write-Host "Deployment succeeded: project=$($env:DA_PROJECT) version=$($job.resultVersion) job=$jobId"
-        exit 0
-    }
-    if ($failedStates -contains $job.state) {
-        $reason = if ($job.error) { "$($job.error.code): $($job.error.message)" } else { $job.message }
-        if ($job.state -eq 'ROLLED_BACK') {
-            throw "Deployment failed and the previous release was restored (job $jobId). $reason"
-        }
-        throw "Deployment ended in $($job.state) (job $jobId). $reason"
-    }
-
-    Start-Sleep -Seconds $pollSeconds
-}
-'''
-
+    // Create this Jenkins credential once, as Secret Text:
+    //   ID: deploy-agent-totp-secret
+    //   Value: the Base32 TOTP secret used by the Deployment Agent
+    withCredentials([string(credentialsId: 'deploy-agent-totp-secret', variable: 'DEPLOY_AGENT_TOTP_SECRET')]) {
         withEnv([
             "DA_BASE_URL=${env.DEPLOY_AGENT_BASE_URL}",
             "DA_SOURCE=${env.DEPLOY_AGENT_SOURCE}",
@@ -939,11 +982,10 @@ while ($true) {
             "DA_SHA256=${env.MAIN_ZIP_SHA256}",
             "DA_VERSION=${env.RELEASE_VERSION}",
             "DA_IDEMPOTENCY_KEY=${idempotencyKey}",
-            "DA_WAIT_MINUTES=${env.DEPLOY_AGENT_WAIT_MINUTES}",
-            "DA_PYTHON=${env.PYTHON_PATH}"
+            "DA_WAIT_MINUTES=${env.DEPLOY_AGENT_WAIT_MINUTES}"
         ]) {
             echo "🚀 Deploying ${env.RELEASE_VERSION} to Agent project '${agentProject}' (job key ${idempotencyKey})..."
-            bat "\"${env.PWSH_PATH}\" -NoProfile -File deploy_agent_v2.ps1"
+            bat "\"${env.PYTHON_PATH}\" deploy_agent_v2.py"
         }
     }
 }
