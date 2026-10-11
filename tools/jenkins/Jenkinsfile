@@ -776,6 +776,10 @@ class DeployError(Exception):
     pass
 
 
+class NotVisibleYet(DeployError):
+    """The Agent could not read the complete ZIP yet (copy to its FTP still running)."""
+
+
 def totp_code():
     secret = os.environ.get("DEPLOY_AGENT_TOTP_SECRET", "").strip().replace(" ", "").upper()
     if not secret:
@@ -823,7 +827,7 @@ def say(text):
     print(text, flush=True)
 
 
-def submit():
+def submit(idempotency_key):
     request = {
         "project": PROJECT,
         "artifact": {
@@ -833,7 +837,7 @@ def submit():
             "sha256": os.environ["DA_SHA256"],
         },
         "expectedVersion": EXPECTED,
-        "idempotencyKey": os.environ["DA_IDEMPOTENCY_KEY"],
+        "idempotencyKey": idempotency_key,
     }
     say("Deployment Agent: " + BASE)
     say("Submitting job: project=%s version=%s artifact=%s:%s" % (PROJECT, EXPECTED, SOURCE, KEY))
@@ -879,7 +883,8 @@ def failure_hint(job):
     if error.get("code") == "ARTIFACT_NOT_FOUND":
         return (
             " The Agent looked for '%s' inside the base_path of its '%s' source. Jenkins uploaded "
-            "it to /deploy/%s, so that source must read the same FTP server with base_path /deploy."
+            "it as /deploy/%s through its own FTP connection; check that the file arrives in that "
+            "base_path folder (for example with FileZilla, using the Agent's FTP login)."
             % (KEY, SOURCE, KEY)
         )
     return ""
@@ -946,6 +951,11 @@ def follow(job_id):
             return
         if state in FAILED_STATES:
             error = job.get("error") or {}
+            if state == "FAILED" and (
+                error.get("code") == "ARTIFACT_NOT_FOUND"
+                or (error.get("code") == "ARTIFACT_INTEGRITY_FAILED" and "size" in str(error.get("message")))
+            ):
+                raise NotVisibleYet("%s: %s%s" % (error.get("code"), error.get("message"), failure_hint(job)))
             reason = "%s: %s" % (error.get("code"), error.get("message")) if error else job.get("message")
             if state == "ROLLED_BACK":
                 raise DeployError(
@@ -957,8 +967,29 @@ def follow(job_id):
 
 
 def main():
+    # Uploads can reach the Agent's FTP a little later than Jenkins finishes them.
+    # A job that fails only because the ZIP is missing or still incomplete is
+    # submitted again (new idempotency key) until DA_VISIBILITY_MINUTES pass.
+    base_key = os.environ["DA_IDEMPOTENCY_KEY"]
+    wait_seconds = int(os.environ.get("DA_VISIBILITY_RETRY_SECONDS", "30"))
+    give_up_at = time.time() + 60 * int(os.environ.get("DA_VISIBILITY_MINUTES", "15"))
+    attempt = 1
     try:
-        follow(submit())
+        while True:
+            key = base_key if attempt == 1 else "%s-r%d" % (base_key, attempt)
+            try:
+                follow(submit(key))
+                return 0
+            except NotVisibleYet as exc:
+                if time.time() + wait_seconds > give_up_at:
+                    raise DeployError(
+                        "The Agent still cannot read the ZIP after %s minutes. %s"
+                        % (os.environ.get("DA_VISIBILITY_MINUTES", "15"), exc)
+                    )
+                say("The Agent cannot read the complete ZIP yet (the FTP copy may still be running). "
+                    "Trying again in %d seconds..." % wait_seconds)
+                time.sleep(wait_seconds)
+                attempt += 1
     except DeployError as exc:
         say("ERROR: %s" % exc)
         return 1
@@ -982,7 +1013,9 @@ if __name__ == "__main__":
             "DA_SHA256=${env.MAIN_ZIP_SHA256}",
             "DA_VERSION=${env.RELEASE_VERSION}",
             "DA_IDEMPOTENCY_KEY=${idempotencyKey}",
-            "DA_WAIT_MINUTES=${env.DEPLOY_AGENT_WAIT_MINUTES}"
+            "DA_WAIT_MINUTES=${env.DEPLOY_AGENT_WAIT_MINUTES}",
+            // How long to keep retrying while the ZIP is still being copied to the Agent's FTP.
+            "DA_VISIBILITY_MINUTES=15"
         ]) {
             echo "🚀 Deploying ${env.RELEASE_VERSION} to Agent project '${agentProject}' (job key ${idempotencyKey})..."
             bat "\"${env.PYTHON_PATH}\" deploy_agent_v2.py"
