@@ -1158,7 +1158,10 @@ def processDeployment(baseDir, envName, configFolder, zipSuffix) {
             # The Deployment Agent reads version.json from the archive root.
             # It remains optional for old backups, but is mandatory for every new artifact.
             \$versionManifest = [ordered]@{
-                version              = '${env.FILE_VERSION}'
+                # "version" is the release label (keeps prereleases such as -beta.2);
+                # "fileVersion" is the four-number Windows FileVersion of the DLLs.
+                version              = '${env.RELEASE_VERSION}'
+                fileVersion          = '${env.FILE_VERSION}'
                 informationalVersion = '${env.INFORMATIONAL_VERSION}'
                 project              = '${params.USER_CHOICE}'
                 environment          = '${envName}'
@@ -1212,14 +1215,14 @@ def processDeployment(baseDir, envName, configFolder, zipSuffix) {
                 } finally {
                     \$reader.Dispose()
                 }
-                if (\$zippedManifest.version -ne '${env.FILE_VERSION}') {
-                    throw "ZIP manifest version mismatch. Expected '${env.FILE_VERSION}', found '\$(\$zippedManifest.version)'."
+                if (\$zippedManifest.version -ne '${env.RELEASE_VERSION}') {
+                    throw "ZIP manifest version mismatch. Expected '${env.RELEASE_VERSION}', found '\$(\$zippedManifest.version)'."
                 }
             } finally {
                 \$archive.Dispose()
             }
 
-            Write-Host "✅ Artifact verified: FileVersion=${env.FILE_VERSION}, version.json=${env.FILE_VERSION}"
+            Write-Host "✅ Artifact verified: FileVersion=${env.FILE_VERSION}, version.json=${env.RELEASE_VERSION}"
         """
 
         bat "\"${env.PWSH_PATH}\" -NoProfile -File dep_${baseDir}.ps1"
