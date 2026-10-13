@@ -29,3 +29,6 @@ releases/
 # OS
 Thumbs.db
 .DS_Store
+
+# Local runtime data created by the Operations Portal and its tests
+var/
